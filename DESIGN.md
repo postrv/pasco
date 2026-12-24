@@ -3,6 +3,8 @@
 The first experiment asks whether a farm can replace the code that selects
 a sheep while preserving what the caller can learn and which animal it will
 act on. The second asks what else the caller can learn from execution cost.
+The third asks how an agent can justify a change when exhaustive checking
+becomes impractical.
 
 ## What does a winning ear tag promise?
 
@@ -207,8 +209,8 @@ maximum and records the cheapest and most expensive complete runs.
   fuel is reserved once before execution, with no refunds. A refusal spends
   nothing. A final probe can be admissible because it changes no path length.
 
-The [farm](src/farm.rs) accepts only `Checked<Oblivious>` for sealed batches,
-including those marked `ReviewFlag`. The public execution API takes raw
+For sealed batches, [WeighIn::review](src/farm.rs) requires
+`Checked<Oblivious>`, even for `ReviewFlag`. The public execution API takes raw
 values. Native callers supplying those values remain responsible for their
 classification. Neither mode promises constant CPU time.
 
@@ -222,11 +224,149 @@ approved flag using a board permit. Both result types carry the original
 disclosure rule and use the same single slot. A key does not change the
 rule, and a permit does not grant raw read access.
 
+## Proof-carrying upgrades
+
+Run `cargo run --example proofs`. The host chooses the observation, width,
+threshold and budgets. The proposer supplies a program and evidence the
+host can check without enumerating inputs. Both new languages are closed
+sets of instructions. Neither accepts native code as evidence.
+
+To see why this matters, let `R(n,j)` count assignments of n readings to
+exactly j ordered levels, using each level at least once. The last reading
+either joins an existing level or creates one in any of j positions. Thus
+`R(n,j) = j × (R(n−1,j) + R(n−1,j−1))`, starting at `R(0,0) = 1` with
+impossible cases zero. Sum over j for weak orders. Multiply each term by
+`K^(j−1)` before summing for the clipped-gap construction above. All those
+gaps fit in `u16` for the examples here.
+
+| Sheep | Threshold | Weak orders | Clipped-gap representatives |
+| ---: | ---: | ---: | ---: |
+| 4 | 10 | 75 | 27,741 |
+| 4 | 100 | 75 | 24,361,401 |
+| 8 | 10 | 545,835 | 564,773,406,141 |
+| 16 | 100 | 5,315,654,681,981,355 | ≈ 2.25 × 10⁴³ |
+
+### One operation, two observations
+
+The [reduction language](src/proof.rs) has one instruction. `Merge(a,b)`
+takes the lighter record, preferring the **left operand** on ties. It
+writes the winner on the lower numbered wire and retires the other wire.
+A self-merge leaves the wire live. This distinction between operand order
+and storage lets the checker reason about tie priorities explicitly.
+
+For first deployment and migration, start each live wire with one leaf
+from the flock in tag order. A merge of distinct live wires concatenates
+two disjoint lists of leaves. Its winner is the first minimum in that
+concatenation. Induction gives a fixed priority order, independent of the
+weights of heavier sheep. One surviving wire proves full coverage. For
+`MinSheepCanonical`, the host additionally requires every rank on the
+left to precede every rank on the right. The smallest rank is already
+the live wire index, so storing the greatest rank suffices. Distinct
+`u16` tags allow 1 to 65,536 sheep.
+
+For an upgrade the proposer specifies local edits to the live schedule.
+Write `a ⊓ b` for the left-biased minimum.
+
+| Rewrite | Check and justification |
+| --- | --- |
+| `AssocRight`, `AssocLeft` | Rotate `(a ⊓ b) ⊓ c` and `a ⊓ (b ⊓ c)` in either direction. Two adjacent instructions must compose on the correct wire with three distinct inputs. Both sides select the first minimum in the same list and leave the same wire live. |
+| `Idempotent` | Delete `a ⊓ a`. The live record and wire are unchanged. |
+| `CommuteDisjoint` | Exchange adjacent instructions whose wire sets do not intersect. Neither can read or overwrite the other's result. |
+| `Commute` | Reverse the operands of one merge, retaining the same destination. Only `MinWeight` permits this. When the weights tie the tags can differ, even under `MinSheepAny`. |
+
+For example, the scan `01 02 03` becomes `01 23 02` by rotating at slot
+1. To get `02 13 01`, first rotate at slot 0, commute the exposed pair
+`12` to `21`, and rotate back. That exchanges the priorities of sheep 1
+and 2. The [16-sheep example](examples/proofs.rs) makes exactly this change
+before balancing and submits the resulting proof under both observations.
+
+The checker replays edits against a copy of the current schedule. Deleted
+slots stay empty until a single final pass, keeping every edit constant
+cost. The resulting sequence must match the proposed program instruction
+for instruction. The checker validates its structure again, computes
+depth and stores an owned copy. Equivalence applies to the returned value
+with sufficient execution fuel. Work and depth may change.
+
+[ProofService](src/evolution/certified.rs) always requires this equivalence
+and a strict gain under the owner's cost objective. Exact equality carries
+through all accepted changes to the epoch anchor by transitivity. The
+delegated handle borrows the host's verification budget across attempts.
+The owner alone can commit a freshly checked migration, which keeps the
+contract and work ceiling. A correct proof by itself installs nothing.
+
+### A symbolic proof of spread
+
+The [spread checker](src/proof/spread.rs) supports positive width and any
+`u16` threshold. A comparison sends the lower value to wire i and the
+higher value to j, with i < j. Every instruction preserves the multiset
+until return. Thus a successful probe on any pair proves that the whole
+spread reaches K.
+
+Imagine each initial wire has a token for the possible global minimum
+and one for the possible global maximum. On a comparison move **all**
+minimum tokens from both inputs to i and **all** maximum tokens to j.
+If a source was a global minimum, the wire carrying its minimum token
+still holds a global minimum, including on ties. The dual holds for maxima.
+No tokens are copied. Counts suffice because each family always totals N.
+
+The proposer supplies one pair of counts per comparison and two zeros
+per probe. The checker recomputes each transition. At fallthrough it
+requires all N minimum tokens on wire 0 and all N maximum tokens on the
+last wire. Their gap decides the flag. The gain comes from the invariant.
+Producing the trace and checking it take comparable work.
+
+This rule is sufficient and deliberately incomplete. On four wires
+`01 23 ?01 ?23 ?12` checks every possible low/high pair when combined
+with the final test of 03. The exhaustive checker accepts it. The
+symbolic rule returns `MissingExtrema` because the endpoints alone
+lack full coverage.
+
+The shortest path ends at the first probe, or at program end without a
+probe. For a first probe of i and j, sorted input with zeros before j and
+K from j onward reaches that bound since all comparisons leave it alone.
+For positive K an all-equal input executes every instruction. For K = 0
+the first probe always succeeds. These witnesses make both bounds exact.
+Only equal bounds qualify for `Oblivious`. The farm's
+`WeighIn<N>::review_certified` also fixes K at 10 in its type. A proof at
+K = 100 conveys no right to ask that question of a private batch.
+
+### What verification costs
+
+`VerifyFuel` is separate from execution `Fuel`. The checker adds lengths
+with checked arithmetic and reserves the full charge before allocation
+or traversal. An unaffordable request leaves the balance unchanged. An
+invalid proof after reservation spends the charge. Service work ceilings
+can reject a proposal by length alone.
+
+| Request | Verification units | 16-sheep example |
+| --- | --- | ---: |
+| Deploy or migrate a reduction | N + merges | 31 |
+| Replay an upgrade | N + incumbent merges + candidate merges + edits | 16 + 15 + 15 + 17 = 63 |
+| Check spread | N + instructions, one claim per instruction | 38 fixed, 39 adaptive |
+
+The 17 rotations shorten the longest dependency chain from 15 to 4.
+The interpreter executes all 15 merges sequentially. Depth models
+available parallelism. These units bound checker work up to constant
+factors and exclude proposal generation, transport, tag normalization
+and the number of times a caller can request a check. A production host
+would need separate limits on those costs and on memory.
+
+### Checking the checker
+
+The original four-wire oracles remain independent of the new checkers.
+[Selection tests](src/proof/differential.rs) exercise every rewrite on
+all 24 priority permutations and all 75 weak orders.
+[Spread tests](src/proof/spread_tests.rs) compare flags, fuel use and
+mode admission for 19 programs over all 27,741 representatives each.
+These tests can falsify a rule or catch an interpreter mismatch. The
+inductive arguments above justify using the rules at other widths.
+
 ## Trust boundary and open decisions
 
-- The parser, interpreter, tag normalization, rank reduction, contract
-  definitions, fuel accounting and Rust host are trusted. Programs are
-  bounded data. The original `Plan` grammar and 16-case verifier stay
+- The parser, interpreters, tag normalization, rank reduction, rewrite
+  rules, symbolic transitions, contract definitions, fuel accounting
+  and Rust host are trusted. Programs are bounded data.
+  The original `Plan` grammar and 16-case verifier stay
   separate from `Selector` and its 75-case verifier.
 - A choice pays one comparison plus the costs of both arms, up front.
   Refusal leaves the balance unchanged. Tag normalization is host work.

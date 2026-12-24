@@ -5,7 +5,7 @@ use std::{marker::PhantomData, str::FromStr};
 
 use crate::{Fuel, OutOfFuel, Values, orders::weak_orders, plan::parse_gate};
 
-const THRESHOLD: u16 = 10;
+pub(crate) const THRESHOLD: u16 = 10;
 
 pub(crate) fn at_least_ten(a: u16, b: u16) -> bool {
     a.abs_diff(b) >= THRESHOLD
@@ -69,7 +69,7 @@ impl Program {
     }
 }
 
-mod sealed {
+pub(crate) mod sealed {
     pub trait Mode {
         const FIXED: bool;
     }
@@ -138,7 +138,7 @@ impl Checked<Oblivious> {
 
 // Translate the minimum to 0. Clip each positive adjacent gap to 10.
 // All order comparisons and every pairwise threshold decision are preserved.
-fn representatives() -> impl Iterator<Item = Values> {
+pub(crate) fn representatives() -> impl Iterator<Item = Values> {
     weak_orders().flat_map(|ranks| {
         let gaps = *ranks.iter().max().unwrap() as usize;
         (0..THRESHOLD.pow(gaps as u32)).map(move |mut code| {

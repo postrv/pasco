@@ -1,4 +1,4 @@
-# A standard theory for four sheep
+# A standard theory for a flock of sheep
 
 Suppose a farm weighs four sheep. A private application needs the lightest and
 heaviest weights. The yard may learn just one fact about an approved batch.
@@ -21,6 +21,7 @@ cargo run -- search 449
 cargo run -- search 450
 cargo run -- propose 01 23 02 13
 cargo run --example tags
+cargo run --example proofs
 cargo test --all-targets
 cargo test --doc
 ```
@@ -96,6 +97,33 @@ let (batch, owner) = WeighIn::owned([50, 60, 55, 55], Disclosure::Private);
 let review = batch.review(&fixed, &mut Fuel::new(4)).unwrap();
 assert_eq!(owner.read_review(&review), Some(true));
 ```
+
+## What happens at 16 sheep?
+
+```sh
+cargo run --example proofs
+```
+
+The [proposer](examples/proofs.rs) sends the host a balanced tree and 17
+local rewrites of the live scan. The [checker](src/proof.rs) accepts the
+upgrade with 63 units of verification fuel. It preserves which sheep wins
+every tie. Both programs spend 15 comparisons, while the longest chain of
+dependent comparisons falls from 15 to 4.
+
+Now cross two wires. The very same proof of that change succeeds for a
+weight client and fails for a tag client. When tags 1 and 2 tie for the
+minimum, the crossed tree chooses tag 2. Only an owner migration can make
+that change on the running tagged service.
+
+The example also checks two ways to decide whether 16 readings span at
+least 100 kg. A fixed program always spends 22 steps. A public early exit
+takes 1 to 23. The [symbolic checker](src/proof/spread.rs) verifies them in
+38 and 39 units, respectively. The farm still discloses only its original
+10 kg flag and requires fixed work.
+
+The [proof rules](DESIGN.md#proof-carrying-upgrades) explain what each unit
+pays for, why the rewrites preserve ties and which correct programs the
+checker can miss.
 
 ## What a client depends on
 
@@ -177,8 +205,9 @@ information. Fixing the predicate and posting both outcomes closes those
 choices in this model. [Jif's treatment of implicit flows](https://research.cs.cornell.edu/jif/doc/jif-3.3.0/language.html)
 shows how the issue extends to general control flow.
 
-The trust boundary is the parsed plan. Native Rust, the checker, the
-implication above, and the host remain trusted. The board is in memory and
+The trust boundary is the submitted plan and any accompanying proof data.
+Native Rust, the checker, the implication above and the host remain
+trusted. The board is in memory and
 its limit applies per instance. The example does not isolate arbitrary Rust,
 model timing channels, restrict the host from creating more boards, or
 guarantee delivery across a crash. Rust ownership helps implement the policy.

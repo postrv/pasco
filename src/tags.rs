@@ -1,5 +1,5 @@
-//! Four tagged sheep. Verification here uses weak orders, never the binary
-//! reduction for untagged networks. See DESIGN.md for the coverage argument.
+//! Public identities and a four-sheep selector verified using weak orders.
+//! Variable-width reductions use the same observations in `crate::proof`.
 
 use std::{marker::PhantomData, str::FromStr};
 
@@ -16,12 +16,21 @@ pub struct Sheep {
 }
 
 /// The host normalizes public identities before the guest sees any wires.
-pub struct Flock([Sheep; 4]);
+pub struct Flock<const N: usize = 4>([Sheep; N]);
 
-impl TryFrom<[Sheep; 4]> for Flock {
+impl<const N: usize> Flock<N> {
+    pub(crate) fn by_tag(&self) -> &[Sheep; N] {
+        &self.0
+    }
+}
+
+impl<const N: usize> TryFrom<[Sheep; N]> for Flock<N> {
     type Error = &'static str;
 
-    fn try_from(mut sheep: [Sheep; 4]) -> Result<Self, Self::Error> {
+    fn try_from(mut sheep: [Sheep; N]) -> Result<Self, Self::Error> {
+        if N == 0 {
+            return Err("a flock must contain at least one sheep");
+        }
         sheep.sort_unstable_by_key(|s| s.tag);
         if sheep.windows(2).any(|pair| pair[0].tag == pair[1].tag) {
             return Err("each sheep must have a unique ear tag");

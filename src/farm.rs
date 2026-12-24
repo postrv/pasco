@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::spread::{Checked, Oblivious, at_least_ten};
-use crate::{Extrema4, Fuel, OutOfFuel, Values, Verified};
+use crate::proof::spread::Checked as Certified;
+use crate::spread::{Checked, Oblivious, THRESHOLD, at_least_ten};
+use crate::{Extrema4, Fuel, OutOfFuel, Verified};
 
 #[derive(Clone, Copy)]
 pub enum Disclosure {
@@ -13,8 +14,8 @@ pub enum Disclosure {
 }
 
 /// The owner attaches a disclosure rule when supplying the readings.
-pub struct WeighIn {
-    kg: Values,
+pub struct WeighIn<const N: usize = 4> {
+    kg: [u16; N],
     batch: Arc<Disclosure>,
 }
 
@@ -43,20 +44,48 @@ impl OwnerKey {
     }
 }
 
-impl WeighIn {
-    pub fn new(kg: Values, disclosure: Disclosure) -> Self {
+impl<const N: usize> WeighIn<N> {
+    pub fn new(kg: [u16; N], disclosure: Disclosure) -> Self {
         Self {
             kg,
             batch: Arc::new(disclosure),
         }
     }
 
-    pub fn owned(kg: Values, disclosure: Disclosure) -> (Self, OwnerKey) {
+    pub fn owned(kg: [u16; N], disclosure: Disclosure) -> (Self, OwnerKey) {
         let input = Self::new(kg, disclosure);
         let key = OwnerKey(Arc::clone(&input.batch));
         (input, key)
     }
 
+    /// The farm fixes both the disclosure predicate and the cost policy.
+    ///
+    /// ```compile_fail,E0308
+    /// use newlang::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Adaptive};
+    /// fn adaptive(batch: &WeighIn<16>, program: &Checked<16, 10, Adaptive>, fuel: &mut Fuel) {
+    ///     let _ = batch.review_certified(program, fuel);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use newlang::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Oblivious};
+    /// fn change_flag(batch: &WeighIn<16>, program: &Checked<16, 100, Oblivious>, fuel: &mut Fuel) {
+    ///     let _ = batch.review_certified(program, fuel);
+    /// }
+    /// ```
+    pub fn review_certified(
+        &self,
+        program: &Certified<N, THRESHOLD, Oblivious>,
+        fuel: &mut Fuel,
+    ) -> Result<Review, OutOfFuel> {
+        Ok(Review {
+            flag: program.run(self.kg, fuel)?,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+}
+
+impl WeighIn<4> {
     pub fn assess(
         &self,
         program: &Verified<Extrema4>,

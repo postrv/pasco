@@ -1,6 +1,9 @@
 //! The host chooses a contract, a work ceiling and rules for changing the
 //! implementation. Only the first two apply to a new epoch's initial program.
 
+mod certified;
+pub use certified::{ProofAutoUpgrade, ProofMigrationPermit, ProofService};
+
 use crate::tags::{Checked, Contract, Flock, Selector, Violation, verify};
 use crate::{Fuel, OutOfFuel, Plan};
 
@@ -116,29 +119,37 @@ impl<C: Contract> Evolution<C> for MaxWorkGrowth {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejected {
     Invalid(Violation),
+    Proof(crate::proof::ProofError),
     WorkLimit { needed: usize, limit: usize },
     Step(Refusal),
     Anchor(Refusal),
     EpochExhausted,
 }
 
-fn admit<C: Contract>(selector: &Selector, limit: usize) -> Result<Checked<C>, Rejected> {
-    let needed = selector.cost();
+fn check_limit(needed: usize, limit: usize) -> Result<(), Rejected> {
     if needed > limit {
         return Err(Rejected::WorkLimit { needed, limit });
     }
+    Ok(())
+}
+
+fn admit<C: Contract>(selector: &Selector, limit: usize) -> Result<Checked<C>, Rejected> {
+    check_limit(selector.cost(), limit)?;
     verify(selector).map_err(Rejected::Invalid)
 }
 
 /// Keep this object with the owner. Delegate only an `AutoUpgrade` handle.
-pub struct Service<C: Contract, E, A = AnyVerified> {
+pub type Service<C, E, A = AnyVerified> = Deployment<Checked<C>, E, A>;
+
+/// Shared epoch state for an enumerated or proof-carrying service.
+pub struct Deployment<P, E, A> {
     limit: usize,
     step: E,
     anchor_rule: A,
     epoch: u64,
-    anchor: Checked<C>,
+    anchor: P,
     // None means the epoch's starting program is still active.
-    replacement: Option<Checked<C>>,
+    replacement: Option<P>,
 }
 
 impl<C: Contract, E: Evolution<C>> Service<C, E> {
@@ -154,22 +165,7 @@ impl<C: Contract, E: Evolution<C>, A: Evolution<C>> Service<C, E, A> {
         step: E,
         anchor_rule: A,
     ) -> Result<Self, Rejected> {
-        Ok(Self {
-            limit,
-            step,
-            anchor_rule,
-            epoch: 0,
-            anchor: admit(initial, limit)?,
-            replacement: None,
-        })
-    }
-
-    fn active(&self) -> &Checked<C> {
-        self.replacement.as_ref().unwrap_or(&self.anchor)
-    }
-
-    pub fn epoch(&self) -> u64 {
-        self.epoch
+        Ok(Self::new(admit(initial, limit)?, limit, step, anchor_rule))
     }
 
     pub fn cost(&self) -> Cost {
@@ -202,9 +198,33 @@ impl<C: Contract, E: Evolution<C>, A: Evolution<C>> Service<C, E, A> {
         &mut self,
         proposal: &Selector,
     ) -> Result<MigrationPermit<'_, C, E, A>, Rejected> {
-        let next = admit(proposal, self.limit)?;
+        self.permit(admit(proposal, self.limit)?)
+    }
+}
+
+impl<P, E, A> Deployment<P, E, A> {
+    fn new(anchor: P, limit: usize, step: E, anchor_rule: A) -> Self {
+        Self {
+            limit,
+            step,
+            anchor_rule,
+            epoch: 0,
+            anchor,
+            replacement: None,
+        }
+    }
+
+    fn active(&self) -> &P {
+        self.replacement.as_ref().unwrap_or(&self.anchor)
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn permit(&mut self, next: P) -> Result<EpochPermit<'_, P, E, A>, Rejected> {
         let epoch = self.epoch.checked_add(1).ok_or(Rejected::EpochExhausted)?;
-        Ok(MigrationPermit {
+        Ok(EpochPermit {
             service: self,
             next,
             epoch,
@@ -235,14 +255,17 @@ impl<C: Contract, E: Evolution<C>, A: Evolution<C>> AutoUpgrade<'_, C, E, A> {
 ///     permit.commit();
 /// }
 /// ```
+pub type MigrationPermit<'a, C, E, A = AnyVerified> = EpochPermit<'a, Checked<C>, E, A>;
+
+/// Only the owner can obtain this permit, after fresh admission.
 #[must_use = "dropping the permit cancels the migration"]
-pub struct MigrationPermit<'a, C: Contract, E, A = AnyVerified> {
-    service: &'a mut Service<C, E, A>,
-    next: Checked<C>,
+pub struct EpochPermit<'a, P, E, A> {
+    service: &'a mut Deployment<P, E, A>,
+    next: P,
     epoch: u64,
 }
 
-impl<C: Contract, E, A> MigrationPermit<'_, C, E, A> {
+impl<P, E, A> EpochPermit<'_, P, E, A> {
     pub fn commit(self) {
         self.service.anchor = self.next;
         self.service.replacement = None;
