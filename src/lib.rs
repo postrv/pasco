@@ -1,0 +1,25 @@
+//! A closed language of comparison networks. Only the host selects a contract,
+//! supplies execution fuel, or handles a result with external consequences.
+//!
+//! ```
+//! use newlang::{Extrema4, Fuel, Sort4, Verified, optimize, verify};
+//!
+//! let plan = "01 12 23 01 12 01".parse().unwrap();
+//! let sort = verify::<Sort4>(&plan).unwrap();
+//! let endpoints: Verified<Extrema4> = sort.into();
+//! let cheaper = optimize(endpoints, 500).best;
+//! let mut fuel = Fuel::new(4);
+//! assert_eq!(cheaper.run([42, 65, 48, 57], &mut fuel), Ok((42, 65)));
+//! ```
+
+pub mod farm;
+mod plan;
+mod search;
+pub mod tags;
+mod theory;
+
+pub use plan::Plan;
+pub use search::{Search, optimize};
+pub use theory::{Counterexample, Extrema4, Fuel, OutOfFuel, Sort4, Theory, Verified, verify};
+
+pub type Values = [u16; 4];

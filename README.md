@@ -1,0 +1,168 @@
+# A standard theory for four sheep
+
+Suppose a farm weighs four sheep. A private application needs the lightest and
+heaviest weights. The yard may learn just one fact about an approved batch.
+Is the difference at least 10 kg?
+
+**What could we let an optimizer replace overnight?** In this experiment it
+can replace the entire algorithm for finding the endpoints. It cannot change
+the meaning of an endpoint, the threshold, the recipient, the fuel balance or
+the number of posts. Those decisions belong to different parts of the system.
+
+## Try it
+
+The crate uses Rust 2024 and has no third-party dependencies. Run these from
+the project directory.
+
+```sh
+cargo run
+cargo run -- check 01 23 02 13
+cargo run -- search 449
+cargo run -- search 450
+cargo run -- propose 01 23 02 13
+cargo run --example tags
+cargo test
+```
+
+The most revealing comparison is the last two searches. With 449 candidate
+checks per contract the system keeps a correct six-step fallback. That costs
+too much to run. At 450 it discovers a four-step implementation of
+`Extrema4` and the weigh-in can go ahead. A person or agent who knows the
+trick can submit the same solution in **one** proposal. All three runs have
+the same authority and the same four-step execution budget.
+
+Try adding `12` to the proposal. The resulting five-step program is correct,
+improves the fallback and still costs too much. Try removing `13` from the
+four-step proposal to get a counterexample. Each CLI invocation starts fresh.
+
+## What changes when the result identifies a sheep?
+
+The [ear-tag experiment](examples/tags.rs) runs three selectors on two
+batches. Tags 20 and 30 both weigh 41 kg. Only the heavier sheep trade
+weights. All three selectors always find a minimum, yet the third changes
+which tag it returns. The first two stick to their choices and disagree with
+each other.
+
+```sh
+cargo run --example tags
+cargo run --example tags -- '03 ? 01 02 03 : 02 13 01'
+cargo run --example tags -- '03 ? 01 : 01 02 03'
+```
+
+The last proposal passes all 16 binary inputs and fails on three distinct
+weight levels. The [tagged checker](src/tags.rs) covers all 75 orderings
+including ties. [DESIGN.md](DESIGN.md) explains the two-run law, the
+separate replacement check, and why the proof differs from the original
+sorting experiment below.
+
+## What a client depends on
+
+The [theory](src/theory.rs) defines the values a client may observe, the laws
+they obey, and an implication between two contracts. Both operations are
+total on four unsigned 16-bit inputs given sufficient execution fuel.
+
+| Contract | Observable output | Laws |
+| --- | --- | --- |
+| `Sort4` | Four values | Nondecreasing, with every input value occurring exactly as many times as before |
+| `Extrema4` | A pair `(lo, hi)` | Both occur in the input and every input lies between them, inclusive |
+
+Every sorted permutation has the right endpoints. That implication is a
+trusted Rust conversion from `Verified<Sort4>` to `Verified<Extrema4>`.
+Going the other way requires checking the stronger claim.
+
+```rust
+use newlang::{Extrema4, Fuel, Sort4, Verified, verify};
+
+let plan = "01 12 23 01 12 01".parse().unwrap();
+let sorted = verify::<Sort4>(&plan).unwrap();
+let mut service: Verified<Extrema4> = sorted.into();
+
+// The client contract stays Extrema4 through both replacements.
+assert_eq!(service.try_improve(&"01 23 02 13 12".parse().unwrap()), Ok(true));
+assert_eq!(service.try_improve(&"01 23 02 13".parse().unwrap()), Ok(true));
+let result = service.run([42, 65, 48, 57], &mut Fuel::new(4));
+assert_eq!(result, Ok((42, 65)));
+```
+
+The last program leaves the four wires at `[42, 57, 48, 65]`. If the interface
+returned all four, clients might depend on the incidental order of 57 and 48.
+Returning a pair makes that dependency impossible through the result type.
+Meanwhile, a client that asked for `Sort4` keeps its full guarantee.
+
+## Why 16 inputs are enough
+
+An [untrusted program](src/plan.rs) is data. Its only instruction `ij` places
+the smaller of wires `i` and `j` on `i` and the larger on `j`. There are six
+possible pairs, up to six instructions and a 64-byte limit on the source.
+Every instruction preserves all input values, including duplicates.
+
+Imagine the output contains a pair in the wrong order, with `a > b`.
+Replace every input greater than `b` by 1 and everything else by 0. Taking
+the minimum or maximum commutes with this transformation. The same program
+on those binary inputs must therefore put a 1 where `a` was and a 0 where
+`b` was. The error survives. A wrong first or last value also creates just
+such an inversion with another wire.
+
+That is the [zero-one principle](https://www.cst.cam.ac.uk/teaching/1920/AdvAlgo/sorting.pdf).
+Checking all 16 binary inputs suffices for **these** contracts and instructions.
+Adding an operation such as addition would require a new argument. This is
+why the `Theory` trait is sealed. The checker and runtime use the same
+interpreter, and `Verified<T>` owns the exact plan it checked.
+
+The [search](src/search.rs) enumerates every cheaper program shortest first.
+It finds a five-step sorter after 2,699 checks and the four-step endpoint
+program after 450. Minimality follows from the enumeration order. A good
+direct suggestion passes the same correctness check without establishing
+minimality. Cost here means comparator count. Wall-clock performance is a
+separate experiment.
+
+## Who can do what
+
+The [farm host](src/farm.rs) owns the readings, policy and noticeboard. The
+guest language has no I/O, callbacks, clock or way to name a board.
+
+| Decision | Enforcement |
+| --- | --- |
+| May the proposal replace the incumbent? | `try_improve` checks the same contract and requires strictly lower cost. A failed proposal leaves the incumbent intact. |
+| Can this batch run? | `Fuel` reserves the entire known cost up front. A refusal leaves the balance untouched. Search has its own check limit. |
+| Where can a result go? | A `Permit<'_>` borrows a particular board exclusively. Posting consumes the permit. |
+| What can be revealed? | `WeighIn::assess` returns an opaque `Finding` carrying the owner's disclosure rule. A private finding stays private even with a permit. |
+| How much can happen? | Only the host computes the approved predicate. Both true and false fill the board's single slot. A new permit cannot overwrite it. |
+
+Allowing the optimizer to choose *any* Boolean would let it reveal an
+arbitrary bit of a reading. Even the choice to post only sometimes can convey
+information. Fixing the predicate and posting both outcomes closes those
+choices in this model. [Jif's treatment of implicit flows](https://research.cs.cornell.edu/jif/doc/jif-3.3.0/language.html)
+shows how the issue extends to general control flow.
+
+The trust boundary is the parsed plan. Native Rust, the checker, the
+implication above, and the host remain trusted. The board is in memory and
+its limit applies per instance. The example does not isolate arbitrary Rust,
+model timing channels, restrict the host from creating more boards, or
+guarantee delivery across a crash. Rust ownership helps implement the policy.
+The restricted instruction set is what confines proposals.
+
+## From this experiment to a language
+
+1. **Ship a versioned theory.** Give each operation a domain, observable
+   results, laws, failure and termination rules, and relationships to other
+   operations. Keep a checked fallback. [Specware](https://www.kestrel.edu/research/specware/)
+   is a precedent for refining abstract specifications into implementations.
+2. **Let agents propose.** Supply the contract, allowed instructions, cost
+   model and public counterexamples. A model, enumerator or solver can all
+   suggest candidates. [SyGuS](https://sygus-org.github.io/language/) makes
+   this separation of grammar and semantic constraints explicit.
+3. **Check and install independently.** For richer code, use a small proof
+   checker or verify selected Rust with [Verus](https://verus-lang.github.io/verus/guide/verus-guarantees.html).
+   Record assumptions and distinguish proofs from sampled tests. Pin the
+   theory version, program, checker and cost model for replay. Benchmark
+   eligible replacements on the target and retain a rollback path.
+4. **Enforce effects at the boundary.** A more expressive guest could run in
+   [Wasmtime](https://docs.wasmtime.dev/security.html) with explicit imports,
+   [fuel](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#method.consume_fuel)
+   and [memory limits](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html).
+   Budget host work and the agent's own compute separately. Give real writes
+   a durable operation identity, a quota and a retry policy.
+
+The [design notes](DESIGN.md) record what the current experiments establish
+and which assumptions a future optimizer must preserve.

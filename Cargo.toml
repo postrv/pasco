@@ -1,0 +1,9 @@
+[package]
+name = "newlang"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An executable experiment in contracts, synthesis and bounded effects"
+
+[lints.rust]
+unsafe_code = "forbid"
