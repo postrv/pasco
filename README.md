@@ -22,6 +22,7 @@ cargo run -- search 450
 cargo run -- propose 01 23 02 13
 cargo run --example tags
 cargo run --example proofs
+cargo run --example lemmas
 cargo test --all-targets
 cargo test --doc
 ```
@@ -107,8 +108,8 @@ cargo run --example proofs
 The [proposer](examples/proofs.rs) sends the host a balanced tree and 17
 local rewrites of the live scan. The [checker](src/proof.rs) accepts the
 upgrade with 133 units for admission and decoding plus 63 for proof
-replay. It preserves which sheep wins
-every tie. Both programs spend 15 comparisons, while the longest chain of
+replay. It preserves which sheep wins every tie. Both programs spend
+15 comparisons, while the longest chain of
 dependent comparisons falls from 15 to 4.
 
 Now cross two wires. The very same proof of that change succeeds for a
@@ -159,6 +160,35 @@ assert_eq!(service.history().len(), 3);
 [The ledger](src/evolution/certified.rs) stores exact canonical record
 bytes in memory. Rollback appends a revision. The [policy tests](tests/security.rs)
 cover admission, frame validation, ownership of history and stale revisions.
+
+## Can the optimizer teach the checker a new rule?
+
+```sh
+cargo run --example lemmas
+```
+
+The [32-sheep example](examples/lemmas.rs) submits an eight-wire
+transformation as a sequence of primitive edits. The checker proves it
+once and returns a `CertifiedLemma<MinSheepIndependent>`. The owner
+registers it and the next proposal applies it to four groups. A lemma
+that relies on exchanging tied sheep under `MinWeight` cannot enter
+this library.
+
+| Route to the same tree | Verification fuel including ingress |
+| --- | ---: |
+| Inline all 64 edits | 496 |
+| Certify the eight-wire lemma once | 181 |
+| Upgrade with four uses of the lemma | 300 |
+
+Both routes keep tag 5 as the winner, reduce dependency depth from 9
+to 5 and execute 31 merges. These figures measure the project's fuel
+model. The [design notes](DESIGN.md#reusable-rewrite-proofs) explain
+the cost of matching a pattern and what the host still pays separately.
+
+The example also verifies `01 23 ?01 ?23 ?12`. On `[10, 5, 5, 0]` the
+outer wires finish at 5 and 5. The last probe sees 10 and 0. Tracking
+[which pairs could hold the two extremes](DESIGN.md#covering-extreme-pairs)
+proves this program correct even when the final comparison misses the gap.
 
 ## What a client depends on
 

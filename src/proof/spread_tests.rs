@@ -7,7 +7,7 @@ use super::{ProofError, VerifyFuel};
 use crate::Fuel;
 use crate::spread::{self, Adaptive, Oblivious, Violation};
 
-fn compare_with_oracle(steps: &[Step]) {
+fn oracle_program(steps: &[Step]) -> spread::Program {
     let tokens: Vec<_> = steps
         .iter()
         .map(|step| match step {
@@ -15,10 +15,14 @@ fn compare_with_oracle(steps: &[Step]) {
             Probe(i, j) => format!("?{i}{j}"),
         })
         .collect();
-    let program = tokens.join(" ").parse().unwrap();
+    tokens.join(" ").parse().unwrap()
+}
+
+fn compare_with_oracle(steps: &[Step]) {
+    let program = oracle_program(steps);
     let oracle = spread::verify::<Adaptive>(&program).unwrap();
     let claims = propose::<4>(steps).unwrap();
-    let mut budget = VerifyFuel::new(2 * (4 + steps.len()));
+    let mut budget = VerifyFuel::new(2 * (4 + steps.len() + 4 * (9 + steps.len())));
     let checked = verify::<4, 10, Adaptive>(steps, &claims, &mut budget).unwrap();
     assert_eq!(checked.min_work(), oracle.min_work());
     assert_eq!(checked.max_work(), oracle.max_work());
@@ -69,8 +73,6 @@ fn all_probe_pairs_before_between_and_after_the_two_layers() {
 
 #[test]
 fn probes_can_cover_the_spread_without_placing_both_extrema() {
-    let program = "01 23 ?01 ?23 ?12".parse().unwrap();
-    spread::verify::<Adaptive>(&program).unwrap();
     let steps = [
         Compare(0, 1),
         Compare(2, 3),
@@ -78,7 +80,31 @@ fn probes_can_cover_the_spread_without_placing_both_extrema() {
         Probe(2, 3),
         Probe(1, 2),
     ];
-    let claims = propose::<4>(&steps).unwrap();
-    let proof = verify::<4, 10, Adaptive>(&steps, &claims, &mut VerifyFuel::new(9));
-    assert_eq!(proof.unwrap_err(), ProofError::MissingExtrema);
+    compare_with_oracle(&steps);
+    // Move either extreme after the probes. The remaining pair 12
+    // becomes 01 when the low moves or 23 when the high moves.
+    let mut moved_low = [
+        Compare(0, 1),
+        Probe(0, 1),
+        Compare(2, 3),
+        Probe(2, 3),
+        Compare(0, 2),
+        Probe(0, 1),
+    ];
+    let mut moved_high = moved_low;
+    moved_high[4] = Compare(1, 3);
+    moved_high[5] = Probe(2, 3);
+    compare_with_oracle(&moved_low);
+    compare_with_oracle(&moved_high);
+    moved_low[5] = Probe(1, 2);
+    moved_high[5] = Probe(1, 2);
+    for incomplete in [&steps[..4], &moved_low[..], &moved_high[..]] {
+        assert!(matches!(
+            spread::verify::<Adaptive>(&oracle_program(incomplete)),
+            Err(Violation::WrongFlag(_))
+        ));
+        let claims = propose::<4>(incomplete).unwrap();
+        let proof = verify::<4, 10, Adaptive>(incomplete, &claims, &mut VerifyFuel::new(100));
+        assert_eq!(proof.unwrap_err(), ProofError::MissingExtrema);
+    }
 }

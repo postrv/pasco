@@ -1,5 +1,6 @@
 //! A symbolic proof that a program decides max(input) - min(input) >= K.
-//! This sufficient rule requires both extrema on the outer wires at fallthrough.
+//! First try to prove that the outer wires hold both extrema. Otherwise,
+//! follow the possible positions of both extrema through comparisons and probes.
 
 use std::marker::PhantomData;
 
@@ -74,6 +75,52 @@ fn advance(wires: &mut [Claim], step: Step) -> Result<Claim, ProofError> {
     Ok(Claim { min, max })
 }
 
+// For positive K, an input reaching the threshold has distinct minimum and
+// maximum sources. Fix one minimum source per pass. Track every possible
+// maximum position whose pair with that minimum has not been probed yet.
+// On ties we only need to follow an extremal value, not the original record.
+fn cover_pairs(width: usize, program: &[Step], fuel: &mut VerifyFuel) -> Result<(), ProofError> {
+    // Each row initializes and scans N entries, replaying the program once
+    // with one additional probe for the implicit final test.
+    let work = width
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(program.len()))
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_mul(width))
+        .ok_or(ProofError::SizeOverflow)?;
+    fuel.reserve(&[work])?;
+    let last = width.checked_sub(1).ok_or(ProofError::InvalidWidth)?;
+    let mut maxima = reserved(width)?;
+    for source in 0..width {
+        let mut low = source;
+        maxima.clear();
+        maxima.extend((0..width).map(|i| i != source));
+        for step in program.iter().copied().chain([Step::Probe(0, last)]) {
+            let [a, b] = step.pair(&mut maxima).ok_or(ProofError::InvalidWire)?;
+            match step {
+                Step::Compare(i, j) => {
+                    if low == j {
+                        low = i;
+                    }
+                    *b |= *a;
+                    *a = false;
+                }
+                Step::Probe(i, j) => {
+                    if low == i {
+                        *b = false;
+                    } else if low == j {
+                        *a = false;
+                    }
+                }
+            }
+        }
+        if maxima.contains(&true) {
+            return Err(ProofError::MissingExtrema);
+        }
+    }
+    Ok(())
+}
+
 /// Unmetered helper for the proposer. Only verification can turn this
 /// trace and the corresponding program into an executable plan.
 pub fn propose<const N: usize>(program: &[Step]) -> Result<Vec<Claim>, ProofError> {
@@ -96,6 +143,8 @@ pub struct Checked<const N: usize, const K: u16, M> {
 
 /// Check one local claim per instruction. Each probe examines two values
 /// from the input permutation, so its gap cannot exceed the full spread.
+/// Verification costs N + steps, plus N × (2N + steps + 1) when pair
+/// coverage is needed. This rule is sufficient and can be conservative at K=1.
 pub fn verify<const N: usize, const K: u16, M: Mode>(
     program: &[Step],
     certificate: &[Claim],
@@ -118,8 +167,8 @@ pub fn verify<const N: usize, const K: u16, M: Mode>(
     }
     let first = wires.first().ok_or(ProofError::InvalidWidth)?;
     let last = wires.last().ok_or(ProofError::InvalidWidth)?;
-    if first.min != N || last.max != N {
-        return Err(ProofError::MissingExtrema);
+    if K != 0 && (first.min != N || last.max != N) {
+        cover_pairs(N, program, fuel)?;
     }
     // Sorted input with a jump from 0 to K at the first probe's right wire
     // hits that probe. For K > 0 all-equal inputs reach the end. For K = 0

@@ -116,6 +116,72 @@ fn a_zero_threshold_always_exits_at_the_first_probe() {
     assert_eq!(short.remaining(), 0);
 }
 
+#[test]
+fn zero_threshold_still_checks_the_claims_but_needs_no_extrema() {
+    let steps = [Probe(0, 1)];
+    let mut budget = VerifyFuel::new(10);
+    let claims = propose::<4>(&steps).unwrap();
+    let fixed = verify::<4, 0, Oblivious>(&steps, &claims, &mut budget).unwrap();
+    assert_eq!(fixed.run(&[0; 4], &mut Fuel::new(1)), Ok(true));
+    let forged = [Claim { min: 1, max: 1 }];
+    assert_eq!(
+        verify::<4, 0, Oblivious>(&steps, &forged, &mut budget).unwrap_err(),
+        ProofError::BadCertificate
+    );
+    assert_eq!(budget.remaining(), 0);
+}
+
+#[test]
+fn the_final_test_covers_both_orders_even_without_a_comparator() {
+    let mut budget = VerifyFuel::new(2 + 2 * 5);
+    let fixed = verify::<2, 10, Oblivious>(&[], &[], &mut budget).unwrap();
+    for input in [[10, 0], [0, 10]] {
+        assert_eq!(fixed.run(&input, &mut Fuel::new(0)), Ok(true));
+    }
+    assert_eq!(budget.remaining(), 0);
+}
+
+#[test]
+fn extrema_in_separate_halves_need_a_cross_probe_and_a_second_charge() {
+    let steps = [
+        Compare(0, 1),
+        Compare(2, 3),
+        Compare(0, 2),
+        Compare(1, 3),
+        Probe(0, 3),
+        Compare(4, 5),
+        Compare(6, 7),
+        Compare(4, 6),
+        Compare(5, 7),
+        Probe(4, 7),
+        Probe(3, 4),
+    ];
+    let claims = propose::<8>(&steps).unwrap();
+    let check = |fuel: &mut VerifyFuel| verify::<8, 10, Adaptive>(&steps, &claims, fuel);
+    // The 19-unit scalar check succeeds but cannot prove the endpoints.
+    // The eight pair rows need 8 × (16 + 11 + 1) = 224 further units.
+    let mut short = VerifyFuel::new(242);
+    assert_eq!(check(&mut short).unwrap_err(), ProofError::Exhausted);
+    assert_eq!(short.remaining(), 223);
+    let mut budget = VerifyFuel::new(243);
+    let checked = check(&mut budget).unwrap();
+    assert_eq!(budget.remaining(), 0);
+    assert_eq!((checked.min_work(), checked.max_work()), (5, 11));
+    for (input, flag, work) in [
+        ([10, 6, 5, 6, 5, 1, 0, 5], true, 11), // only the cross probe fires
+        ([9, 6, 5, 6, 5, 1, 0, 5], false, 11),
+        ([0, 10, 5, 5, 5, 5, 5, 5], true, 5),
+    ] {
+        let mut fuel = Fuel::new(11);
+        assert_eq!(checked.run(&input, &mut fuel), Ok(flag));
+        assert_eq!(fuel.remaining(), 11 - work);
+    }
+    let mut budget = VerifyFuel::new(18 + 8 * 27);
+    let missing = verify::<8, 10, Adaptive>(&steps[..10], &claims[..10], &mut budget);
+    assert_eq!(missing.unwrap_err(), ProofError::MissingExtrema);
+    assert_eq!(budget.remaining(), 0);
+}
+
 fn extrema16() -> Vec<newlang::proof::spread::Step> {
     (1..16)
         .map(|i| Compare(0, i))
@@ -179,4 +245,56 @@ fn a_symbolic_proof_grants_no_read_or_publication_authority() {
         board.permit().post_review(&review),
         Err(Denied::AlreadyReleased)
     );
+}
+
+#[test]
+fn unit_threshold_may_be_provable_by_equality_alone() {
+    // Missing both 01 and 02 at K=1 implies all three values are equal.
+    // The pair rule deliberately does not infer transitive equality.
+    let steps = [Probe(0, 1)];
+    let claims = propose::<3>(&steps).unwrap();
+    assert_eq!(
+        verify::<3, 1, Adaptive>(&steps, &claims, &mut VerifyFuel::new(28)).unwrap_err(),
+        ProofError::MissingExtrema
+    );
+}
+
+#[test]
+fn every_short_three_wire_program_agrees_with_the_pair_criterion_at_two() {
+    // A surviving pair at K=2 has a concrete representative with weights
+    // 0 and 2 on its sources, and 1 on the other wire.
+    let ops = [
+        Compare(0, 1),
+        Compare(0, 2),
+        Compare(1, 2),
+        Probe(0, 1),
+        Probe(0, 2),
+        Probe(1, 2),
+    ];
+    for len in 0..=4 {
+        for mut code in 0..6usize.pow(len) {
+            let program: Vec<_> = (0..len)
+                .map(|_| {
+                    let step = ops[code % 6];
+                    code /= 6;
+                    step
+                })
+                .collect();
+            let correct = (0..27u16).all(|n| {
+                let mut wires = [n % 3, (n / 3) % 3, n / 9];
+                let expected = wires.contains(&0) && wires.contains(&2);
+                for &step in &program {
+                    match step {
+                        Compare(i, j) if wires[i] > wires[j] => wires.swap(i, j),
+                        Probe(i, j) if wires[i].abs_diff(wires[j]) >= 2 => return expected,
+                        _ => {}
+                    }
+                }
+                (wires[0].abs_diff(wires[2]) >= 2) == expected
+            });
+            let claims = propose::<3>(&program).unwrap();
+            let result = verify::<3, 2, Adaptive>(&program, &claims, &mut VerifyFuel::new(100));
+            assert_eq!(result.is_ok(), correct, "{program:?}");
+        }
+    }
 }

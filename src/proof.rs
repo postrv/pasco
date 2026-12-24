@@ -19,6 +19,8 @@ use crate::tags::{
 };
 use crate::{Fuel, OutOfFuel};
 
+mod replay;
+pub use replay::CertifiedLemma;
 pub mod spread;
 pub mod wire;
 
@@ -61,6 +63,7 @@ pub enum ProofError {
     NonCanonical,
     ForbiddenCommute,
     BadCertificate,
+    UnknownLemma,
     MissingExtrema,
     VariableWork,
 }
@@ -104,8 +107,8 @@ pub(crate) fn reserved<T>(len: usize) -> Result<Vec<T>, ProofError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Merge(pub usize, pub usize);
 
-/// Indices refer to fixed slots in the incumbent schedule. An idempotence
-/// step leaves a hole. Compact holes only when matching the final candidate.
+/// Slots keep their original numbers. A two-step rule uses the next live
+/// slot, skipping deleted instructions without renumbering later edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rewrite {
     AssocRight(usize),
@@ -113,6 +116,13 @@ pub enum Rewrite {
     Idempotent(usize),
     CommuteDisjoint(usize),
     Commute(usize),
+    /// Instantiate a lemma from this service's typed, append-only table.
+    /// The starting slot and uniform offset of the wires are independent.
+    ApplyLemma {
+        id: u16,
+        slot: usize,
+        offset: usize,
+    },
 }
 
 /// These are the only four sealed observations of a reduction.
@@ -230,64 +240,21 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         proof: &[Rewrite],
         fuel: &mut VerifyFuel,
     ) -> Result<Self, ProofError> {
+        self.check_with(candidate, proof, &[], fuel)
+    }
+
+    pub(crate) fn check_with(
+        &self,
+        candidate: &[Merge],
+        proof: &[Rewrite],
+        lemmas: &[CertifiedLemma<C>],
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
         if candidate.len() > MAX_STEPS || proof.len() > MAX_REWRITES {
             return Err(ProofError::TooLarge);
         }
         fuel.reserve(&[N, self.program.len(), candidate.len(), proof.len()])?;
-        let mut slots = reserved(self.program.len())?;
-        slots.extend(self.program.iter().copied().map(Some));
-        for &rule in proof {
-            apply::<C>(&mut slots, rule)?;
-        }
-        if !slots.into_iter().flatten().eq(candidate.iter().copied()) {
-            return Err(ProofError::BadCertificate);
-        }
+        replay::check::<C, N>(&self.program, candidate, proof, lemmas, fuel)?;
         Self::validate(candidate)
     }
-}
-
-fn apply<C: SelectionContract>(
-    slots: &mut [Option<Merge>],
-    rule: Rewrite,
-) -> Result<(), ProofError> {
-    use ProofError::BadCertificate;
-    use Rewrite::*;
-
-    let index = match rule {
-        Idempotent(i) | Commute(i) => {
-            let slot = slots.get_mut(i).ok_or(BadCertificate)?;
-            let Merge(a, b) = slot.ok_or(BadCertificate)?;
-            *slot = match rule {
-                Idempotent(_) if a == b => None,
-                Commute(_) if C::COMMUTES => Some(Merge(b, a)),
-                Commute(_) => return Err(ProofError::ForbiddenCommute),
-                _ => return Err(BadCertificate),
-            };
-            return Ok(());
-        }
-        AssocRight(i) | AssocLeft(i) | CommuteDisjoint(i) => i,
-    };
-    let Some([left, right, ..]) = slots.get_mut(index..) else {
-        return Err(BadCertificate);
-    };
-    let (Some(Merge(a, b)), Some(Merge(c, d))) = (*left, *right) else {
-        return Err(BadCertificate);
-    };
-    match rule {
-        // ((a b) d) -> (a (b d)). Distinct leaves prevent aliasing.
-        AssocRight(_) if c == a.min(b) && a != b && d != a && d != b => {
-            *left = Some(Merge(b, d));
-            *right = Some(Merge(a, b.min(d)));
-        }
-        // (c (a b)) -> ((c a) b).
-        AssocLeft(_) if d == a.min(b) && a != b && c != a && c != b => {
-            *left = Some(Merge(c, a));
-            *right = Some(Merge(c.min(a), b));
-        }
-        CommuteDisjoint(_) if a != c && a != d && b != c && b != d => {
-            std::mem::swap(left, right);
-        }
-        _ => return Err(BadCertificate),
-    }
-    Ok(())
 }

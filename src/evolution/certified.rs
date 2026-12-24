@@ -19,11 +19,12 @@ use super::{
 use crate::Fuel;
 use crate::proof::wire::{Proposal, decode_proposal, encode_upgrade};
 use crate::proof::{
-    Merge, ProofError, RunError, Selection, SelectionContract, VerifyFuel, reserved,
+    CertifiedLemma, Merge, ProofError, RunError, Selection, SelectionContract, VerifyFuel, reserved,
 };
 use crate::tags::Flock;
 
 pub const MAX_RECORDS: usize = 128;
+pub const MAX_LEMMAS: usize = 32;
 const AUDIT_WINDOW: usize = 32;
 
 /// The entire negative response visible through the delegated handle.
@@ -43,6 +44,7 @@ pub enum Action {
     Upgrade = 2,
     Migrate = 3,
     Rollback = 4,
+    RegisterLemma = 5,
 }
 
 /// An append position identifies a revision within one history. Its exact
@@ -67,6 +69,7 @@ pub struct ProofService<C, const N: usize> {
     state: Deployment<Selection<C, N>, CostImprovement, ExactObservational>,
     records: Vec<Record>,
     refused: VecDeque<RefusedProposal>,
+    lemmas: Vec<CertifiedLemma<C>>,
 }
 
 impl<C: SelectionContract, const N: usize> ProofService<C, N> {
@@ -85,6 +88,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         let mut service = Self {
             state: Deployment::new(anchor, limit, objective, ExactObservational),
             records: reserved(MAX_RECORDS).map_err(Rejected::Proof)?,
+            lemmas: reserved(MAX_LEMMAS).map_err(Rejected::Proof)?,
             refused,
         };
         let frame = encode_upgrade::<C, N>(0, initial, &[]).map_err(Rejected::Proof)?;
@@ -114,6 +118,29 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         &self.refused
     }
 
+    /// Owner-only. IDs are local positions in this observation's immutable
+    /// table. Re-registering identical bytes returns the original ID.
+    pub fn register_lemma(&mut self, lemma: CertifiedLemma<C>) -> Result<u16, Rejected> {
+        if lemma.width() > N {
+            return Err(Rejected::Proof(ProofError::InvalidWidth));
+        }
+        if let Some(id) = self
+            .lemmas
+            .iter()
+            .position(|old| old.canonical_bytes() == lemma.canonical_bytes())
+        {
+            return Ok(id as u16);
+        }
+        if self.lemmas.len() >= MAX_LEMMAS {
+            return Err(Rejected::LemmaTableFull);
+        }
+        let record = self.prepare(Action::RegisterLemma, self.cost(), lemma.canonical_bytes())?;
+        let id = self.lemmas.len() as u16;
+        self.lemmas.push(lemma);
+        self.records.push(record);
+        Ok(id)
+    }
+
     pub fn run(&self, flock: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
         self.state.active().run(flock, fuel)
     }
@@ -130,7 +157,8 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
     fn prepare(&self, action: Action, cost: Cost, frame: &[u8]) -> Result<Record, Rejected> {
         let parent = self.revision();
         if self.records.len() >= MAX_RECORDS
-            || (action == Action::Upgrade && self.records.len() == MAX_RECORDS - 1)
+            || (matches!(action, Action::Upgrade | Action::RegisterLemma)
+                && self.records.len() == MAX_RECORDS - 1)
         {
             return Err(Rejected::LedgerFull);
         }
@@ -197,7 +225,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         let next = self
             .state
             .active()
-            .check_upgrade(&candidate, &proof, fuel)
+            .check_with(&candidate, &proof, &self.lemmas, fuel)
             .map_err(Rejected::Proof)?;
         let before = self.cost();
         let after = next.cost();

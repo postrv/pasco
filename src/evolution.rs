@@ -3,8 +3,8 @@
 
 mod certified;
 pub use certified::{
-    Action, Declined, MAX_RECORDS, ProofAutoUpgrade, ProofMigrationPermit, ProofService, Record,
-    RefusedProposal,
+    Action, Declined, MAX_LEMMAS, MAX_RECORDS, ProofAutoUpgrade, ProofMigrationPermit,
+    ProofService, Record, RefusedProposal,
 };
 
 use crate::tags::{Checked, Contract, Flock, Selector, Violation, verify};
@@ -128,6 +128,7 @@ pub enum Rejected {
     Anchor(Refusal),
     EpochExhausted,
     LedgerFull,
+    LemmaTableFull,
     NoReplacement,
 }
 

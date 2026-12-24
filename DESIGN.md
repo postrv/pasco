@@ -291,9 +291,12 @@ For example, the scan `01 02 03` becomes `01 23 02` by rotating at slot
 and 2. The [16-sheep example](examples/proofs.rs) makes exactly this change
 before balancing and submits the resulting proof under both observations.
 
-The checker replays edits against a copy of the current schedule. Deleted
-slots stay empty until a single final pass, keeping every edit constant
-cost. The resulting sequence must match the proposed program instruction
+The checker replays edits against a copy of the current schedule. Every
+slot keeps its original number. Links to the previous and next live slots
+let an edit skip deleted instructions in constant time. For example,
+deleting `00` from `01 02 00 03` makes slots 1 and 3 adjacent. Rotating
+at slot 1 now yields `01 23 02`. Naming the deleted slot is invalid.
+The resulting sequence must match the proposed program instruction
 for instruction. The checker validates its structure again, computes
 depth and stores an owned copy. Equivalence applies to the returned value
 with sufficient execution fuel. Work and depth may change.
@@ -304,6 +307,51 @@ through all accepted changes to the epoch anchor by transitivity. The
 delegated handle borrows the host's verification budget across attempts.
 The owner alone can commit a freshly checked migration, which keeps the
 contract and work ceiling. A correct proof by itself installs nothing.
+
+### Reusable rewrite proofs
+
+A [lemma declaration](src/proof/replay.rs) contains a source reduction,
+a target reduction and a primitive proof over W wires. The host checks
+the source from first principles, replays the derivation with an empty
+library and validates the target. Nested calls are rejected during
+decoding. Only this path constructs a `CertifiedLemma<C>`. Both the
+encoded observation and the Rust type must agree. In particular,
+`CertifiedLemma<MinWeight>` cannot be registered on a tagged service.
+
+The owner registers up to 32 distinct declarations per service.
+Canonical declaration bytes are the identity. An identical registration
+returns the existing ID. A new registration appends a ledger revision and
+assigns the next local ID. Bindings never change, including on rollback or
+migration, because the observation and primitive rules stay fixed.
+
+`ApplyLemma { id, slot, offset }` compares the entire source pattern
+with consecutive live instructions starting at the specified slot. It
+adds the same offset to every wire on both sides, after checking that
+the whole interval fits. Uniform translation preserves wire equality,
+ordering and the lower-index destination. Both reductions use all W
+inputs and leave the same sole survivor. Their result agrees under C
+for arbitrary incoming records, including the winners of earlier
+subtrees. Replacing the matching segment therefore preserves the
+surrounding computation. A shorter target removes the unused slots.
+As usual the final candidate must match exactly and satisfy the cost rule.
+
+The [example](examples/lemmas.rs) uses four groups of eight sheep.
+
+| Step | Ingress | Proof work | Total |
+| --- | ---: | ---: | ---: |
+| Replay 64 primitive edits on 32 sheep | 338 | 32 + 31 + 31 + 64 | 496 |
+| Certify the local rule once | 128 | (8 + 7) + (8 + 7 + 7 + 16) | 181 |
+| Replay four calls on 32 sheep | 174 | 32 + 31 + 31 + 4 + 4×7 | 300 |
+
+Each use pays one edit plus the number of matched merges before any
+pattern traversal. The replacement cannot grow. Owner registration,
+including the bounded byte comparison for duplicates, is host work.
+The example measures these particular proofs and makes no optimality
+claim. A short primitive derivation can cost less than a call.
+
+This extension adds trusted pattern matching and substitution once.
+Further derived rules need only data. New primitive operations, new
+observations and the spread rule below still require trusted reasoning.
 
 ### A symbolic proof of spread
 
@@ -321,16 +369,45 @@ still holds a global minimum, including on ties. The dual holds for maxima.
 No tokens are copied. Counts suffice because each family always totals N.
 
 The proposer supplies one pair of counts per comparison and two zeros
-per probe. The checker recomputes each transition. At fallthrough it
-requires all N minimum tokens on wire 0 and all N maximum tokens on the
-last wire. Their gap decides the flag. The gain comes from the invariant.
-Producing the trace and checking it take comparable work.
+per probe. The checker recomputes each transition. If all N minimum
+tokens finish on wire 0 and all N maximum tokens on the last wire,
+their gap decides the flag at fallthrough. Producing this trace and
+checking it take comparable work. K = 0 is always true, even without
+endpoint coverage. Syntax and claims are still checked.
 
-This rule is sufficient and deliberately incomplete. On four wires
-`01 23 ?01 ?23 ?12` checks every possible low/high pair when combined
-with the final test of 03. The exhaustive checker accepts it. The
-symbolic rule returns `MissingExtrema` because the endpoints alone
-lack full coverage.
+### Covering extreme pairs
+
+If endpoint coverage is incomplete and K is positive, consider each
+possible source of the minimum in turn. For that source, keep one
+current minimum position and a Boolean per wire for the **still
+untested** possible maximum positions. Initially any different source
+can be the maximum.
+
+- Comparing i and j routes a minimum on either wire to i. A possible
+  maximum on either moves to j. Merge the two maximum bits with OR and
+  clear the bit at i.
+- Probing a pair containing the tracked minimum clears the maximum bit
+  at its partner. If that partner held the maximum and the input gap
+  reached K, execution would have returned true.
+- Treat the final endpoint test as another probe. Every row must finish
+  empty. Reusing a row keeps scratch space linear in N.
+
+For example, after `01 23` there are four possible extreme pairs. The
+probes `?01 ?23 ?12` cover three and the implicit final test covers 03.
+The program takes 3 to 5 steps. Its proof costs 9 units for the original
+check plus 56 for pair coverage. The row method also follows values
+through comparisons *after* probes. With ties it suffices to follow
+any one extremal value through each comparison.
+
+For K ≥ 2, a surviving pair yields a counterexample. Put 0 and K at
+the two corresponding source positions and 1 everywhere else. The
+two extremes are unique and no other pair can meet the threshold.
+At K = 1 the rule is sufficient but incomplete. On three wires a probe
+of 01 followed by the final test of 02 suffices because missing both
+implies all three inputs are equal. The pair rule still reports the
+untested pair 12.
+
+### Exact path bounds
 
 The shortest path ends at the first probe, or at program end without a
 probe. For a first probe of i and j, sorted input with zeros before j and
@@ -344,7 +421,7 @@ K = 100 conveys no right to ask that question of a private batch.
 ### What verification costs
 
 `VerifyFuel` is separate from execution `Fuel`. The checker adds lengths
-with checked arithmetic and reserves the full charge before allocation
+with checked arithmetic and reserves each stage before its allocation
 or traversal. A failed reservation leaves earlier charges in place.
 An invalid proof after reservation spends the charge. Service work
 ceilings can reject a decoded proposal by length alone.
@@ -355,6 +432,7 @@ ceilings can reject a decoded proposal by length alone.
 | Deploy or migrate a reduction | N + merges | 31 |
 | Replay an upgrade | N + incumbent merges + candidate merges + edits | 16 + 15 + 15 + 17 = 63 |
 | Check spread | N + instructions, one claim per instruction | 38 fixed, 39 adaptive |
+| Additional pair coverage if needed | N × (2N + instructions + 1) | 0 for both endpoint networks |
 
 The 17 rotations shorten the longest dependency chain from 15 to 4.
 The interpreter executes all 15 merges sequentially. Depth models
@@ -377,9 +455,12 @@ All integers are little endian. A 21-byte header holds `NLG1`, a one-byte
 kind, 16-bit width and parameter, a 64-bit expected parent revision and
 two 16-bit counts. For selection the parameter identifies the observation,
 each merge uses two 16-bit indices and each rewrite uses an opcode byte
-and a 16-bit slot. For spread the parameter is K, the revision is zero
-and each step carries an opcode, two indices and two coverage counts.
-The limits are 4,096 wires, 16,384 instructions and 65,535 rewrites.
+and a 16-bit slot. A lemma call adds a 16-bit ID and 16-bit wire offset.
+A declaration uses revision zero and prefixes the target and proof with
+a 16-bit source count and source merges. For spread the parameter is K,
+the revision is zero and each step carries an opcode, two indices and
+two coverage counts. The limits are 4,096 wires, 16,384 instructions per
+schedule, 65,535 rewrites and 524,302 bytes per frame.
 
 A proposer receives only success or `Declined`. The owner retains the
 latest 32 structured refusals. This bounds diagnostic storage. The
@@ -387,7 +468,7 @@ decision itself is observable, and an empty balance cannot pay for calls.
 Transport size, rate limiting and scheduling remain host responsibilities.
 
 The [proof service](src/evolution/certified.rs) records each deployment,
-automatic upgrade, committed migration and rollback. Record identity is
+new lemma, automatic upgrade, committed migration and rollback. Record identity is
 the exact canonical byte sequence. `NLR1`, action and cost objective
 precede six 64-bit fields (parent revision, epoch, anchor revision, work
 limit, work, depth) and the canonical frame. Indexes refer to previous
@@ -412,7 +493,7 @@ expect and explicit panic. The two fixed-work spread interpreters write
 both comparison outputs and accumulate probe results with bitwise OR.
 The certified interpreter visits a public prefix fixed at verification
 time, including for K = 0. Only adaptive execution can stop based on
-private-looking raw values, which the host must first classify as public.
+the readings, which the host must first classify as public.
 These are source and guest-trace properties. Compiler output, CPU timing,
 allocator behavior and other system activity remain outside this model.
 
@@ -422,7 +503,9 @@ The original four-wire oracles remain independent of the new checkers.
 [Selection tests](src/proof/differential.rs) exercise every rewrite on
 all 24 priority permutations and all 75 weak orders.
 [Spread tests](src/proof/spread_tests.rs) compare flags, fuel use and
-mode admission for 19 programs over all 27,741 representatives each.
+mode admission for 22 programs over all 27,741 representatives each.
+[Three-wire tests](tests/proof_spread.rs) compare all 1,555 programs of
+length zero through four against a direct interpreter at K = 2.
 These tests can falsify a rule or catch an interpreter mismatch. The
 inductive arguments above justify using the rules at other widths.
 
