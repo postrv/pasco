@@ -32,6 +32,7 @@ pub mod memory;
 mod orders;
 mod plan;
 pub mod proof;
+pub mod protocol;
 mod search;
 /// Signalbook is Pasco’s standard theory of observations and projections.
 pub mod signalbook {

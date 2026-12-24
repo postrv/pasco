@@ -62,6 +62,19 @@ The owner reads 48 kg, 63 kg, a 15 kg gap and a true band test. The
 in-memory yard receives only the 10 kg flag. Use `--batch -` for standard
 input. Each invocation starts a new batch and board.
 
+Let a separate process propose improvements to the checked service.
+
+```sh
+cargo run -- evolve examples/farm.pasco --proposer builtin
+```
+
+The host accepts two upgrades, taking the graph from **46 fuel and depth
+17** to **38 fuel and depth 5**. Checking both proposals costs 398 verifier
+units. Put `--batch -` before `--proposer` to run the final graph on
+standard input, or `--ledger FILE` to save the three linked revision records.
+The [proposer protocol](docs/proposer.md) also works with an external
+executable. Run only programs you trust with your account’s privileges.
+
 The crate uses Rust 2024 and has no third-party dependencies. Run these from
 the project directory.
 

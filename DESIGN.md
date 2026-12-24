@@ -706,6 +706,28 @@ answers share the same four-layer network. The [rewrite tests](tests/graph_rewri
 also show why a work-only policy can accept sharing when a Pareto policy
 declines it.
 
+## From a service declaration to a running graph
+
+The [frontend](src/frontend.rs) resolves [Signalbook](docs/signalbook.md)
+observations and checks every domain’s combined disclosure, quota, cost
+mode and fuel before reading a batch. Deployment binds the checked graph
+to the host’s approved budgets, batch owner and board. A source file alone
+cannot supply those capabilities.
+
+During [external optimization](docs/proposer.md) the host sends the public
+graph, head, cost objective and verification limits over dedicated pipes.
+The host bounds exchanges and charges verification even for declined
+candidates. It verifies each replacement against the original output slots
+and compares its cost with the current implementation. The proposer
+receives the decision and a fresh snapshot while the session has budget.
+Only the host can execute the result or spend the yard release.
+
+The SHA-256 head commits to public policy and revision history. Two batches
+with the same public history can have identical heads. The host checks
+authority locally and scopes output handles to a service and epoch. The
+CLI can export the compact chain for audit. Resuming execution would also
+require the accepted graphs and fresh host bindings.
+
 ## Trust boundary and open decisions
 
 - The parser, interpreters, tag normalization, rank reduction, rewrite
@@ -720,5 +742,7 @@ declines it.
   guarantee equal resource cost, admission under a particular budget or
   permission to publish. The tagged service has no noticeboard access.
 - Guest programs have no publication instructions. Owner keys and migration
-  permits are local Rust capabilities. No persistence, authenticated remote
-  principals, distributed updates or operating-system isolation are modeled.
+  permits are local Rust capabilities. External proposers run with the local
+  account’s privileges. The protocol limits messages and waiting time.
+  OS isolation, remote authentication and distributed updates remain outside
+  the model.

@@ -13,7 +13,7 @@ use ProofError::{InvalidFrame, TooLarge};
 pub use crate::proof::wire::MAX_FRAME;
 
 const MAGIC: &[u8; 4] = b"PGR1";
-const HEADER: usize = 52;
+pub(crate) const HEADER: usize = 52;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphHead {
@@ -169,7 +169,7 @@ impl GraphPlan {
         Ok(())
     }
 
-    pub(super) fn encoded_len(&self, width: usize) -> Result<usize, ProofError> {
+    pub(crate) fn encoded_len(&self, width: usize) -> Result<usize, ProofError> {
         limits(width, self.nodes.len(), self.outputs.len())?;
         let mut length = Some(HEADER);
         self.body(width, |part| {
@@ -324,6 +324,70 @@ fn parse_body(
     Ok(())
 }
 
+struct Header {
+    width: usize,
+    head: GraphHead,
+    nodes: usize,
+    slots: usize,
+    body_bytes: usize,
+}
+
+impl Header {
+    fn read(
+        frame: &mut &[u8],
+        max_bytes: usize,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        fuel.reserve(&[1])?;
+        if frame.len() > max_bytes.min(MAX_FRAME) {
+            return Err(TooLarge);
+        }
+        fuel.reserve(&[HEADER.min(frame.len())])?;
+        if &take::<4>(frame)? != MAGIC {
+            return Err(InvalidFrame);
+        }
+        let width = word(frame)?;
+        let head = GraphHead {
+            revision: u64::from_le_bytes(take(frame)?),
+            digest: Digest::from_bytes(take(frame)?),
+        };
+        let nodes = usize::from(byte(frame)?);
+        let slots = usize::from(byte(frame)?);
+        let body_bytes = length(frame)?;
+        limits(width, nodes, slots)?;
+        Ok(Self {
+            width,
+            head,
+            nodes,
+            slots,
+            body_bytes,
+        })
+    }
+
+    fn plan(&self, body: &[u8], fuel: &mut VerifyFuel) -> Result<GraphPlan, ProofError> {
+        if self.body_bytes != body.len() {
+            return Err(InvalidFrame);
+        }
+        fuel.reserve(&[self.body_bytes])?;
+        parse_body(self.width, body, self.nodes, self.slots, None)?;
+        fuel.reserve(&[self.nodes, self.slots])?;
+        let mut plan = GraphPlan {
+            nodes: reserved(self.nodes)?,
+            outputs: reserved(self.slots)?,
+        };
+        parse_body(self.width, body, self.nodes, self.slots, Some(&mut plan))?;
+        Ok(plan)
+    }
+}
+
+/// Read a public PGR1 snapshot for a proposer. The width and head are claims
+/// from the frame. This checks syntax only and grants no execution authority.
+pub fn decode_snapshot(mut frame: &[u8]) -> Result<(usize, GraphHead, GraphPlan), ProofError> {
+    let mut fuel = VerifyFuel::new(1 + MAX_FRAME + MAX_NODES + MAX_OUTPUTS);
+    let header = Header::read(&mut frame, MAX_FRAME, &mut fuel)?;
+    Ok((header.width, header.head, header.plan(frame, &mut fuel)?))
+}
+
 pub(crate) fn decode(
     expected_width: usize,
     mut frame: &[u8],
@@ -332,40 +396,14 @@ pub(crate) fn decode(
     max_bytes: usize,
     fuel: &mut VerifyFuel,
 ) -> Result<GraphPlan, ProofError> {
-    fuel.reserve(&[1])?;
-    if frame.len() > max_bytes.min(MAX_FRAME) {
-        return Err(TooLarge);
-    }
-    fuel.reserve(&[HEADER.min(frame.len())])?;
-    if &take::<4>(&mut frame)? != MAGIC {
-        return Err(InvalidFrame);
-    }
-    let width = word(&mut frame)?;
-    let revision = u64::from_le_bytes(take(&mut frame)?);
-    let digest = take::<32>(&mut frame)?;
-    let nodes = usize::from(byte(&mut frame)?);
-    let slots = usize::from(byte(&mut frame)?);
-    let body_bytes = length(&mut frame)?;
-    limits(width, nodes, slots)?;
-    if width != expected_width || slots != outputs {
+    let header = Header::read(&mut frame, max_bytes, fuel)?;
+    if header.width != expected_width || header.slots != outputs {
         return Err(ProofError::WrongContract);
     }
-    if revision != head.revision || &digest != head.digest.as_bytes() {
+    if header.head != head {
         return Err(ProofError::StaleRevision);
     }
-    if body_bytes != frame.len() {
-        return Err(InvalidFrame);
-    }
-
-    fuel.reserve(&[body_bytes])?;
-    parse_body(width, frame, nodes, slots, None)?;
-    fuel.reserve(&[nodes, slots])?;
-    let mut plan = GraphPlan {
-        nodes: reserved(nodes)?,
-        outputs: reserved(slots)?,
-    };
-    parse_body(width, frame, nodes, slots, Some(&mut plan))?;
-    Ok(plan)
+    header.plan(frame, fuel)
 }
 
 #[cfg(test)]

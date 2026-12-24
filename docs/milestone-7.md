@@ -345,6 +345,6 @@ are diagnostic expectations for edited copies of the fixture.
 | Add a 20 kg yard flag | Show both flags and their join, `Difference`, above the 10 kg ceiling. Also report the quota conflict. |
 | Substitute `WithinRange(gap, 10)` for the yard flag | The polarity conflicts with the approved review even though the disclosure class matches. |
 
-The frontend reports these errors before opening a batch.
-Process isolation, long-running proposer I/O and native code generation
-are separate milestones.
+The [frontend](signalbook.md) reports these errors before opening a batch.
+Milestone 8 adds the [external proposer protocol](proposer.md).
+OS sandboxing and native code generation remain separate work.

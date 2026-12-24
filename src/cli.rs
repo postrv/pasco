@@ -1,4 +1,7 @@
 //! The local CLI acts as the batch owner. Its noticeboard lasts for one invocation.
+mod evolve;
+mod transport;
+pub use evolve::evolve;
 use pasco::contract::Value;
 use pasco::farm::{Disclosure, Noticeboard, RuntimeBatch};
 use pasco::frontend::{CompiledService, HostGrant, MAX_SOURCE, Role, compile};
@@ -105,6 +108,20 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
     // Finish static checks before reading any batch, including stdin.
     let source = load(path)?;
     let weights = batch(args, source.width())?;
+    with_service(&source, weights, |service, owner, yard| {
+        execute(&source, service, owner, yard)
+    })
+}
+
+fn with_service(
+    source: &CompiledService,
+    weights: Vec<u16>,
+    f: impl FnOnce(
+        &mut pasco::frontend::RuntimeService<'_>,
+        &pasco::farm::OwnerKey,
+        &mut Noticeboard,
+    ) -> Result<(), String>,
+) -> Result<(), String> {
     let mut yard = Noticeboard::default();
     let board = source.yard().map(|_| yard.id());
     let disclosure = board
@@ -112,7 +129,7 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
         .map_or(Disclosure::Private, |_| yard.disclosure());
     let (input, owner) =
         RuntimeBatch::owned(weights, disclosure).map_err(|e| format!("Batch rejected: {e:?}"))?;
-    let service = source
+    let mut service = source
         .deploy_runtime(
             &input,
             HostGrant {
@@ -123,6 +140,15 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
             },
         )
         .map_err(|e| format!("Deployment declined: {e:?}"))?;
+    f(&mut service, &owner, &mut yard)
+}
+
+fn execute(
+    source: &CompiledService,
+    service: &pasco::frontend::RuntimeService<'_>,
+    owner: &pasco::farm::OwnerKey,
+    yard: &mut Noticeboard,
+) -> Result<(), String> {
     let mut arena = Arena::try_new(source.width()).map_err(|_| "Cannot allocate scratch space.")?;
     let mut fuel = Fuel::new(source.fuel_limit());
     let results = service

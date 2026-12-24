@@ -88,6 +88,10 @@ pub struct Digest([u8; 32]);
 impl Digest {
     pub const ZERO: Self = Self([0; 32]);
 
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -213,10 +217,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
         let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
         let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
         if let Some(slot) = w.get_mut(i) {
-            *slot = w16
-                .wrapping_add(s0)
-                .wrapping_add(w7)
-                .wrapping_add(s1);
+            *slot = w16.wrapping_add(s0).wrapping_add(w7).wrapping_add(s1);
         }
     }
 
@@ -269,7 +270,11 @@ mod tests {
         );
         // Streaming update across arbitrary chunk boundaries matches one-shot.
         let mut h = Hasher::new();
-        for chunk in [b"abcd".as_slice(), b"bcdecdefdefgefghfghighijhijkijkljklmklmn", b"lmnomnopnopq"] {
+        for chunk in [
+            b"abcd".as_slice(),
+            b"bcdecdefdefgefghfghighijhijkijkljklmklmn",
+            b"lmnomnopnopq",
+        ] {
             h.update(chunk);
         }
         assert_eq!(

@@ -18,7 +18,10 @@ use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
        pasco check FILE.pasco
-       pasco run FILE.pasco --batch WEIGHTS...  (or --batch - for stdin)";
+       pasco run FILE.pasco --batch WEIGHTS...  (or --batch - for stdin)
+       pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
+                    [--batch -] [--ledger FILE] [--proposer builtin|COMMAND [ARGS...]]
+       pasco proposer";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
     verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")
@@ -144,6 +147,11 @@ fn cli(args: &[String]) -> Result<(), String> {
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
         [cmd, path, flag, weights @ ..] if cmd == "run" && flag == "--batch" => {
             cli::run(path, weights)
+        }
+        [cmd, path, tail @ ..] if cmd == "evolve" => cli::evolve(path, tail),
+        [cmd] if cmd == "proposer" => {
+            pasco::protocol::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                .map_err(|e| format!("Proposer protocol error: {e}"))
         }
         _ => legacy(args).map_err(String::from),
     }

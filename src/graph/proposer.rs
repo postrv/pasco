@@ -5,8 +5,8 @@
 use super::MAX_NODES;
 use super::wire::{GraphNode, GraphPlan};
 use crate::contract::Projection::{And, Bucket, Diff, Threshold};
-use crate::proof::spread::{Step, Step::Compare, propose as claims};
-use crate::proof::wire::{encode_dynamic, spread_threshold};
+use crate::proof::spread::{Step, Step::Compare, propose_width as claims};
+use crate::proof::wire::{encode_dynamic_width, spread_threshold};
 use crate::proof::{MAX_WIDTH, ProofError, reserved};
 use GraphNode::{Endpoints, Flag, Project, Scan};
 use ProofError::InvalidFrame;
@@ -33,20 +33,24 @@ impl Strategy {
 /// Compare adjacent pairs, then merge their low and high wires separately.
 /// A short final block (even a singleton) participates in the same merge.
 pub fn tournament<const N: usize>() -> Result<Vec<Step>, ProofError> {
-    if !(1..=MAX_WIDTH).contains(&N) {
+    tournament_width(N)
+}
+
+fn tournament_width(width: usize) -> Result<Vec<Step>, ProofError> {
+    if !(1..=MAX_WIDTH).contains(&width) {
         return Err(ProofError::InvalidWidth);
     }
-    let mut program = reserved(2 * N)?;
-    for i in (0..N - 1).step_by(2) {
+    let mut program = reserved(2 * width)?;
+    for i in (0..width - 1).step_by(2) {
         program.push(Compare(i, i + 1));
     }
     let mut half = 2;
-    while half < N {
-        for start in (0..N).step_by(2 * half) {
+    while half < width {
+        for start in (0..width).step_by(2 * half) {
             let mid = start + half;
-            if mid < N {
+            if mid < width {
                 program.push(Compare(start, mid));
-                program.push(Compare(mid - 1, (start + 2 * half).min(N) - 1));
+                program.push(Compare(mid - 1, (start + 2 * half).min(width) - 1));
             }
         }
         half *= 2;
@@ -59,8 +63,17 @@ pub fn propose<const N: usize>(
     plan: &GraphPlan,
     strategy: Strategy,
 ) -> Result<Option<GraphPlan>, ProofError> {
+    propose_width(N, plan, strategy)
+}
+
+/// The same strategy for a width supplied by a public protocol request.
+pub fn propose_width(
+    width: usize,
+    plan: &GraphPlan,
+    strategy: Strategy,
+) -> Result<Option<GraphPlan>, ProofError> {
     // Check all indices and bound the public plan before copying it.
-    plan.encoded_len(N)?;
+    plan.encoded_len(width)?;
     let mut next = plan.clone();
     match strategy {
         Strategy::Prune => (),
@@ -90,7 +103,7 @@ pub fn propose<const N: usize>(
             }
         }
         Strategy::Fuse => {
-            if !fuse::<N>(&mut next)? {
+            if !fuse(width, &mut next)? {
                 return Ok(None);
             }
         }
@@ -98,24 +111,24 @@ pub fn propose<const N: usize>(
             let Some(scan) = next.nodes.iter_mut().find(|node| matches!(node, Scan)) else {
                 return Ok(None);
             };
-            let program = tournament::<N>()?;
+            let program = tournament_width(width)?;
             *scan = Endpoints {
-                claims: claims::<N>(&program)?,
+                claims: claims(width, &program)?,
                 program,
             };
         }
     }
-    let next = compact::<N>(next, strategy == Strategy::Share)?;
+    let next = compact(width, next, strategy == Strategy::Share)?;
     if next == *plan || next.nodes.len() > MAX_NODES {
         return Ok(None);
     }
-    next.encoded_len(N)?;
+    next.encoded_len(width)?;
     Ok(Some(next))
 }
 
 // A threshold can own its own scan only when no other live client needs
 // that scan. Bypass first if the threshold still reads an intermediate gap.
-fn fuse<const N: usize>(plan: &mut GraphPlan) -> Result<bool, ProofError> {
+fn fuse(width: usize, plan: &mut GraphPlan) -> Result<bool, ProofError> {
     for (i, node) in plan.nodes.iter().enumerate() {
         let &Project {
             parent,
@@ -134,8 +147,8 @@ fn fuse<const N: usize>(plan: &mut GraphPlan) -> Result<bool, ProofError> {
         {
             continue;
         }
-        let steps = tournament::<N>()?;
-        let frame = encode_dynamic::<N>(k, &steps, &claims::<N>(&steps)?)?;
+        let steps = tournament_width(width)?;
+        let frame = encode_dynamic_width(width, k, &steps, &claims(width, &steps)?)?;
         *plan.nodes.get_mut(i).ok_or(InvalidFrame)? = Flag { frame };
         return Ok(true);
     }
@@ -144,7 +157,7 @@ fn fuse<const N: usize>(plan: &mut GraphPlan) -> Result<bool, ProofError> {
 
 // Walk backwards to mark live ancestors, then forwards to renumber them.
 // When sharing, redirect scans and direct flags to one root at position zero.
-fn compact<const N: usize>(plan: GraphPlan, share: bool) -> Result<GraphPlan, ProofError> {
+fn compact(width: usize, plan: GraphPlan, share: bool) -> Result<GraphPlan, ProofError> {
     let mut live = [false; MAX_NODES];
     for &id in &plan.outputs {
         *live.get_mut(id).ok_or(InvalidFrame)? = true;
@@ -172,7 +185,7 @@ fn compact<const N: usize>(plan: GraphPlan, share: bool) -> Result<GraphPlan, Pr
             }
             Flag { frame } if share => Project {
                 parent: 0,
-                projection: Threshold(spread_threshold(N, &frame)?),
+                projection: Threshold(spread_threshold(width, &frame)?),
             },
             Project { parent, projection } => Project {
                 parent: map.get(parent).copied().flatten().ok_or(InvalidFrame)?,
