@@ -26,6 +26,7 @@ pub mod contract;
 pub mod digest;
 pub mod evolution;
 pub mod farm;
+pub mod graph;
 pub mod memory;
 mod orders;
 mod plan;

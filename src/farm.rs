@@ -7,9 +7,13 @@ use std::sync::{
 };
 
 use crate::contract::{
-    Contract, ContractSpec, DeriveError, Effects, Observation, Projection, Value,
+    Contract, ContractSpec, CostMode, DeriveError, Effects, Observation, Projection, Value,
 };
 use crate::evolution::ProofService;
+use crate::graph::{
+    ContractGraph, DomainGrant, DomainId, GraphError, GraphGrant, GraphValues, InfoClass, NodeId,
+    OutputId,
+};
 use crate::memory::Arena;
 use crate::proof::{
     MAX_WIDTH, ProofError, RunError, SelectionContract, reserved, spread::Checked as Certified,
@@ -212,6 +216,155 @@ impl<const N: usize> PrivateContract<'_, N> {
     }
 }
 
+/// Identifies a board-bound review slot inside a `PrivateGraph`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReviewSlot(OutputId);
+
+/// Sealed outputs of one complete `PrivateGraph` run. Owner outputs require
+/// the matching `OwnerKey`; review outputs carry the shared batch release bit.
+pub struct PrivateGraphRun {
+    values: GraphValues,
+    batch: Arc<Batch>,
+    review_slot: Option<OutputId>,
+}
+
+impl PrivateGraphRun {
+    pub fn owner_output(&self, id: OutputId) -> Option<Selected<Value>> {
+        if self.review_slot == Some(id) {
+            return None;
+        }
+        let value = self.values.get(id)?;
+        Some(Selected {
+            value,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+
+    pub fn review(&self, slot: ReviewSlot) -> Option<Review> {
+        if self.review_slot != Some(slot.0) {
+            return None;
+        }
+        let Value::Flag(flag) = self.values.get(slot.0)? else {
+            return None;
+        };
+        Some(Review {
+            flag,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+}
+
+/// A compositional contract graph bound to one sealed `WeighIn` batch.
+/// Fuel is accounted linearly across compute nodes (shared parents pay once),
+/// the cost mode stays strictly `Oblivious`, and disclosure/quota ceilings
+/// are enforced per trust domain (owner vs. yard).
+pub struct PrivateGraph<'a, const N: usize> {
+    input: &'a WeighIn<N>,
+    graph: ContractGraph<N>,
+    owner_domain: DomainId,
+    yard_domain: DomainId,
+    review_slot: Option<OutputId>,
+}
+
+impl<const N: usize> PrivateGraph<'_, N> {
+    pub fn total_fuel(&self) -> usize {
+        self.graph.total_fuel()
+    }
+
+    pub fn fuel_limit(&self) -> usize {
+        self.graph.fuel_limit()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.graph.node_count()
+    }
+
+    pub fn output_count(&self) -> usize {
+        self.graph.output_count()
+    }
+
+    pub fn add_extrema(&mut self) -> Result<NodeId, GraphError> {
+        self.graph.add_extrema()
+    }
+
+    pub fn add_spread<const K: u16, M: Mode + 'static>(
+        &mut self,
+        program: Certified<N, K, M>,
+    ) -> Result<NodeId, GraphError> {
+        self.graph.add_spread(program)
+    }
+
+    pub fn project(
+        &mut self,
+        parent: NodeId,
+        projection: Projection,
+    ) -> Result<NodeId, GraphError> {
+        self.graph.project(parent, projection)
+    }
+
+    /// Expose a derived node to this batch's owner (sealed behind `OwnerKey`).
+    pub fn bind_owner(&mut self, node: NodeId) -> Result<OutputId, GraphError> {
+        self.graph.bind_output(node, &self.owner_domain, 0)
+    }
+
+    /// Expose the authorized 10 kg flag to the batch's approved noticeboard.
+    /// Mechanically checks board identity, predicate exactness, cumulative
+    /// domain disclosure and the single-post linear quota before admission.
+    pub fn bind_board(
+        &mut self,
+        node: NodeId,
+        board: &BoardId,
+    ) -> Result<ReviewSlot, GraphError> {
+        let Disclosure::ReviewFlag(target) = &self.input.batch.disclosure else {
+            return Err(GraphError::WrongBoard);
+        };
+        if target != board {
+            return Err(GraphError::WrongBoard);
+        }
+        let obs = self
+            .graph
+            .node_observation(node)
+            .ok_or(GraphError::UnknownNode)?;
+        let combined = self
+            .graph
+            .domain_disclosed(&self.yard_domain)
+            .unwrap_or(InfoClass::Nothing)
+            .join(InfoClass::of(obs));
+        let allowed = InfoClass::of(Observation::SpreadFlag(THRESHOLD));
+        if !combined.is_within(allowed) {
+            return Err(GraphError::DisclosureExceeded { combined, allowed });
+        }
+        if obs != Observation::SpreadFlag(THRESHOLD) {
+            return Err(GraphError::InvalidProjection);
+        }
+        let id = self.graph.bind_output(node, &self.yard_domain, 1)?;
+        self.review_slot = Some(id);
+        Ok(ReviewSlot(id))
+    }
+
+    pub fn execute(&self, fuel: &mut Fuel) -> Result<PrivateGraphRun, GraphError> {
+        let values = self.graph.run(&self.input.kg, fuel)?;
+        Ok(PrivateGraphRun {
+            values,
+            batch: Arc::clone(&self.input.batch),
+            review_slot: self.review_slot,
+        })
+    }
+
+    pub fn execute_in(
+        &self,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<PrivateGraphRun, GraphError> {
+        let values = self.graph.run_in(&self.input.kg, arena, fuel)?;
+        Ok(PrivateGraphRun {
+            values,
+            batch: Arc::clone(&self.input.batch),
+            review_slot: self.review_slot,
+        })
+    }
+}
+
 impl<const N: usize> WeighIn<N> {
     pub fn try_new(kg: &[u16; N], disclosure: Disclosure) -> Result<Self, ProofError> {
         if !(1..=MAX_WIDTH).contains(&N) {
@@ -260,6 +413,52 @@ impl<const N: usize> WeighIn<N> {
         Ok(PrivateContract {
             input: self,
             contract: Contract::for_batch(effects, work_limit)?,
+        })
+    }
+
+    /// Create a compositional contract graph rooted at this batch's exact
+    /// owner and disclosure grant, enforcing oblivious execution, linear
+    /// fuel and quota conservation, and per-domain disclosure ceilings.
+    pub fn contract_graph(
+        &self,
+        owner: &OwnerKey,
+        fuel_budget: usize,
+    ) -> Result<PrivateGraph<'_, N>, GraphError> {
+        if !Arc::ptr_eq(&self.batch, &owner.0) {
+            return Err(GraphError::WrongOwner);
+        }
+        let owner_domain = DomainId::fresh();
+        let yard_domain = DomainId::fresh();
+        let yard_grant = match &self.batch.disclosure {
+            Disclosure::Private => DomainGrant {
+                domain: yard_domain.clone(),
+                max_disclosure: InfoClass::Nothing,
+                max_quota: 0,
+            },
+            Disclosure::ReviewFlag(_) => DomainGrant {
+                domain: yard_domain.clone(),
+                max_disclosure: InfoClass::of(Observation::SpreadFlag(THRESHOLD)),
+                max_quota: 1,
+            },
+        };
+        let grant = GraphGrant {
+            max_fuel: fuel_budget,
+            max_mode: CostMode::Oblivious,
+            domains: vec![
+                DomainGrant {
+                    domain: owner_domain.clone(),
+                    max_disclosure: InfoClass::Extrema,
+                    max_quota: 0,
+                },
+                yard_grant,
+            ],
+        };
+        Ok(PrivateGraph {
+            input: self,
+            graph: ContractGraph::new(grant)?,
+            owner_domain,
+            yard_domain,
+            review_slot: None,
         })
     }
 

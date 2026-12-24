@@ -117,7 +117,7 @@ impl Projection {
         }
     }
 
-    pub(super) fn apply(self, parent: Observation, input: Value) -> Option<Value> {
+    pub(crate) fn apply(self, parent: Observation, input: Value) -> Option<Value> {
         let output = self.output(parent)?;
         if !input.matches(parent) {
             return None;

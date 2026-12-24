@@ -630,6 +630,68 @@ This module models local derivation and checked installation. Its
 contract handles do not use the tagged selection service's revision
 ledger or accept arbitrary user-defined theories.
 
+## Zero-allocation execution and hash-chained compact ledgers
+
+Two memory tradeoffs from the earlier hardening pass are revisited in
+[memory.rs](src/memory.rs), [digest.rs](src/digest.rs) and
+[certified.rs](src/evolution/certified.rs):
+
+- **Stack fast-path and reusable `Arena`**: `Scratch` keeps widths up to
+  `INLINE_WIRES` (64) inline on the stack with zero heap allocations,
+  falling back to fallible heap storage above 64. For arbitrary widths up
+  to `MAX_WIDTH` (4,096), `Arena::try_new(capacity)` pre-allocates reusable
+  scratch once and lends RAII guards (`run_in` / `select_in` /
+  `review_certified_in` / `execute_in`) that clear active wire slices on
+  drop without touching the global allocator. An undersized arena fails
+  before spending execution fuel. Execution still charges `N` fuel units
+  for copying and clearing `N` wires.
+- **SHA-256 revision chains and compact hot ledgers**: A dependency-free,
+  `#![forbid(unsafe_code)]` FIPS 180-4 SHA-256 implementation commits every
+  revision (`NLR3`) to `prev_digest` and `frame_digest = sha256(frame)`,
+  and every `CertifiedLemma<C>` carries its 32-byte `digest()`.
+  `ProofService::deploy_compact` retains only the fixed 134-byte
+  hash-chained header per revision in hot RAM, decoupling proof sizes
+  (up to `MAX_FRAME`) from hot ledger memory while producing the exact
+  same `head_digest()` as a full-frame ledger under identical policies.
+  `ProofService::verify_chain()` independently re-hashes the chain from
+  genesis.
+
+## Compositional contract graphs
+
+Run `cargo run --example graph`. When ten individually admissible child
+contracts derive from one parent grant, checking each child in isolation
+is insufficient: ten independent copies can multiply execution fuel by ten,
+exhaust a shared external quota, or collude across outputs to reconstruct
+forbidden information (for example, `SpreadFlag(10)` and `SpreadFlag(20)`
+sent to the same yard, or `MinWeight` and `Difference` sent to two boards
+in the same trust domain).
+
+[ContractGraph](src/graph.rs) and `PrivateGraph` enforce three distinct
+compositional algebras across an entire DAG of derived nodes under one
+root `GraphGrant`:
+
+| Limit | Algebra | Enforcement rule |
+| --- | --- | --- |
+| Compute fuel & external quotas | **Linear conservation** (`+`) | $\sum \text{max\_fuel}(\text{compute nodes}) \le \text{grant.max\_fuel}$ and $\sum_{e \to d} \text{quota}(e) \le \text{grant.max\_quota}(d)$. Shared ancestor nodes (`Project`) reuse their parent's value at zero extra scan fuel. |
+| Information disclosure | **Bounded join-semilattice** (`⊔`) | For each trust domain (collusion group) `d`, $\bigsqcup_{e \to d} \text{InfoClass}(e) \sqsubseteq \text{grant.max\_disclosure}(d)$. |
+| Execution cost channel | **Mode join** (`⊔`) | `Oblivious ⊑ Adaptive`. An oblivious grant rejects any adaptive node anywhere in the DAG and reserves total graph fuel up front. |
+
+The disclosure semilattice `InfoClass` orders `Nothing < DiffAtom(a) < Difference < Extrema`,
+with `MinWeight` and `MaxWeight` incomparable to `Difference` and joining
+with each other (or with any difference observation) to `Extrema`.
+Complementary flags (`SpreadFlag(k)` and `WithinRange(k)`) share the same
+`DiffAtom(Threshold(k))` (idempotent join), while distinct atoms such as
+`Threshold(10)` and `Threshold(20)` join to `Difference`. An exhaustive
+unit test checks idempotence, commutativity, associativity and the exact
+least-upper-bound law across the lattice.
+
+This makes the tradeoff between **fusion** and **sharing** mechanical:
+for 16 sheep under a 46-fuel oblivious grant, ten derived children sharing
+one `Extrema(16)` root execute in **46 fuel** (vs. 460 unshared) with zero
+heap allocations; a single fused `SpreadFlag(10)` graph drops to **38 fuel**;
+and two separately fused spread roots (`38 + 38 = 76`) are rejected by the
+46-fuel grant, showing when sharing beats fusion.
+
 ## Trust boundary and open decisions
 
 - The parser, interpreters, tag normalization, rank reduction, rewrite

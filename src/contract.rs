@@ -19,7 +19,7 @@ pub enum CostMode {
 }
 
 impl CostMode {
-    fn admits(self, child: Self) -> bool {
+    pub(crate) fn admits(self, child: Self) -> bool {
         self == Self::Adaptive || child == Self::Oblivious
     }
 }
@@ -116,21 +116,32 @@ trait Executor<const N: usize>: Send + Sync {
     fn mode(&self) -> CostMode;
 }
 
+pub(crate) fn extrema_fuel(width: usize) -> usize {
+    // One visit per wire and two comparisons per additional wire.
+    width + 2 * width.saturating_sub(1)
+}
+
+pub(crate) fn run_extrema<const N: usize>(
+    input: &[u16; N],
+    fuel: &mut Fuel,
+) -> Result<Value, RunError> {
+    fuel.reserve(extrema_fuel(N))?;
+    let (&first, rest) = input.split_first().ok_or(RunError::InvalidProgram)?;
+    let (lo, hi) = rest
+        .iter()
+        .fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    Ok(Value::Extrema(lo, hi))
+}
+
 struct Extrema;
 
 impl<const N: usize> Executor<N> for Extrema {
     fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<Value, RunError> {
-        fuel.reserve(<Self as Executor<N>>::max_fuel(self))?;
-        let (&first, rest) = input.split_first().ok_or(RunError::InvalidProgram)?;
-        let (lo, hi) = rest
-            .iter()
-            .fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-        Ok(Value::Extrema(lo, hi))
+        run_extrema(input, fuel)
     }
 
     fn max_fuel(&self) -> usize {
-        // One visit per wire and two comparisons per additional wire.
-        N + 2 * N.saturating_sub(1)
+        extrema_fuel(N)
     }
 
     fn mode(&self) -> CostMode {

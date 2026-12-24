@@ -24,6 +24,7 @@ cargo run --example tags
 cargo run --example proofs
 cargo run --example lemmas
 cargo run --example contracts
+cargo run --example graph
 cargo test --all-targets
 cargo test --doc
 ```
@@ -242,6 +243,26 @@ assert_eq!(yard.posted(), Some(true));
 
 The [design notes](DESIGN.md#deriving-a-client-contract) explain why the
 checker requires a single authorized parent for joint observations.
+
+## Can ten derived contracts share one grant safely?
+
+```sh
+cargo run --example graph
+```
+
+The [graph experiment](examples/graph.rs) builds ten derived contracts from
+one 16-sheep root grant (nine owner views plus one yard review flag) inside
+a single 46-fuel oblivious budget. Because the derived nodes share one
+`Extrema(16)` compute root, all ten execute in **46 fuel** (versus 460
+unshared) in a single zero-allocation [Arena](src/memory.rs) pass.
+
+[ContractGraph](src/graph.rs) mechanically enforces linear fuel and quota
+conservation, graph-wide cost-mode limits, and per-trust-domain disclosure
+joins (`InfoClass`) so colluding outputs such as `SpreadFlag(10)` and
+`SpreadFlag(20)` — or `MinWeight` and `Difference` — are rejected before a
+single sheep is weighed. Meanwhile [ProofService::deploy_compact](src/evolution/certified.rs)
+commits every revision into a fixed 134-byte SHA-256 hash chain, lifting
+the 8 KiB proof ceiling without bloating hot ledger memory.
 
 ## What a client depends on
 
