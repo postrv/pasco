@@ -10,6 +10,7 @@ use crate::contract::{
     Contract, ContractSpec, DeriveError, Effects, Observation, Projection, Value,
 };
 use crate::evolution::ProofService;
+use crate::memory::Arena;
 use crate::proof::{
     MAX_WIDTH, ProofError, RunError, SelectionContract, reserved, spread::Checked as Certified,
 };
@@ -130,6 +131,18 @@ impl<const N: usize> PrivateFlock<N> {
     ) -> Result<Selected<C::Output>, RunError> {
         Ok(Selected {
             value: service.run(&self.flock, fuel)?,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+
+    pub fn select_in<C: SelectionContract>(
+        &self,
+        service: &ProofService<C, N>,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<Selected<C::Output>, RunError> {
+        Ok(Selected {
+            value: service.run_in(&self.flock, arena, fuel)?,
             batch: Arc::clone(&self.batch),
         })
     }
@@ -272,6 +285,18 @@ impl<const N: usize> WeighIn<N> {
     ) -> Result<Review, RunError> {
         Ok(Review {
             flag: program.run(&self.kg, fuel)?,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+
+    pub fn review_certified_in(
+        &self,
+        program: &Certified<N, THRESHOLD, Oblivious>,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<Review, RunError> {
+        Ok(Review {
+            flag: program.run_in(&self.kg, arena, fuel)?,
             batch: Arc::clone(&self.batch),
         })
     }

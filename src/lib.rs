@@ -23,9 +23,10 @@
 )]
 
 pub mod contract;
+pub mod digest;
 pub mod evolution;
 pub mod farm;
-mod memory;
+pub mod memory;
 mod orders;
 mod plan;
 pub mod proof;
@@ -34,6 +35,7 @@ pub mod spread;
 pub mod tags;
 mod theory;
 
+pub use memory::Arena;
 pub use plan::Plan;
 pub use search::{Search, optimize};
 pub use theory::{Counterexample, Extrema4, Fuel, OutOfFuel, Sort4, Theory, Verified, verify};

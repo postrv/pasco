@@ -7,7 +7,9 @@ use super::{
     Cost, CostImprovement, Deployment, ExactObservational, Refusal, Rejected, check_limit,
 };
 use crate::Fuel;
-use crate::proof::wire::{decode_header, encode_upgrade};
+use crate::digest::{Digest, sha256};
+use crate::memory::Arena;
+use crate::proof::wire::{MAX_FRAME, decode_header, encode_upgrade};
 use crate::proof::{
     CertifiedLemma, Merge, ProofError, RunError, Selection, SelectionContract, VerifyFuel, reserved,
 };
@@ -16,7 +18,10 @@ use crate::tags::Flock;
 pub const MAX_RECORDS: usize = 128;
 pub const MAX_LEMMAS: usize = 32;
 const AUDIT_WINDOW: usize = 32;
-const RECORD_PREFIX: usize = 6 + 8 * 8;
+/// Fixed byte size of a hash-chained record header (also the full size of a
+/// compact-mode record).
+pub const COMPACT_RECORD_BYTES: usize = 6 + 8 * 8 + 32 + 32;
+const RECORD_PREFIX: usize = COMPACT_RECORD_BYTES;
 
 /// Maximum encoded proof tail per submission and total canonical bytes
 /// across the service history. Owners may tighten either ceiling.
@@ -55,8 +60,8 @@ pub enum Action {
     RegisterLemma = 5,
 }
 
-/// An append position identifies a revision within one history. Its exact
-/// canonical bytes identify the record without a lossy fingerprint.
+/// An append position identifies a revision within one history. Every record
+/// commits via SHA-256 to its parent digest, policy header and input frame.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Record {
     pub action: Action,
@@ -64,6 +69,9 @@ pub struct Record {
     pub anchor: u64,
     pub parent: u64,
     pub cost: Cost,
+    pub prev_digest: Digest,
+    pub frame_digest: Digest,
+    pub digest: Digest,
     bytes: Vec<u8>,
 }
 
@@ -77,6 +85,7 @@ pub struct ProofService<C, const N: usize> {
     state: Deployment<Selection<C, N>, CostImprovement, ExactObservational>,
     records: Vec<Record>,
     limits: ProofLimits,
+    retain_frames: bool,
     refused: VecDeque<RefusedProposal>,
     lemmas: Vec<CertifiedLemma<C>>,
 }
@@ -104,6 +113,36 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         {
             return Err(Rejected::Proof(ProofError::TooLarge));
         }
+        Self::deploy_inner(initial, limit, objective, limits, true, fuel)
+    }
+
+    /// Deploy with a fixed-size hash-chained hot ledger (`COMPACT_RECORD_BYTES`
+    /// per revision). Because raw proof frames are not retained in hot RAM,
+    /// `limits.max_proof_bytes` may extend up to `MAX_FRAME`.
+    pub fn deploy_compact(
+        initial: &[Merge],
+        limit: usize,
+        objective: CostImprovement,
+        limits: ProofLimits,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, Rejected> {
+        let defaults = ProofLimits::default();
+        if limits.max_proof_bytes > MAX_FRAME
+            || limits.max_ledger_bytes > defaults.max_ledger_bytes
+        {
+            return Err(Rejected::Proof(ProofError::TooLarge));
+        }
+        Self::deploy_inner(initial, limit, objective, limits, false, fuel)
+    }
+
+    fn deploy_inner(
+        initial: &[Merge],
+        limit: usize,
+        objective: CostImprovement,
+        limits: ProofLimits,
+        retain_frames: bool,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, Rejected> {
         check_limit(initial.len(), limit)?;
         let anchor = Selection::verify(initial, fuel).map_err(Rejected::Proof)?;
         let mut refused = VecDeque::new();
@@ -113,6 +152,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         let mut service = Self {
             state: Deployment::new(anchor, limit, objective, ExactObservational),
             limits,
+            retain_frames,
             records: reserved(MAX_RECORDS).map_err(Rejected::Proof)?,
             lemmas: reserved(MAX_LEMMAS).map_err(Rejected::Proof)?,
             refused,
@@ -121,6 +161,48 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         let record = service.prepare(Action::Deploy, service.cost(), &frame)?;
         service.records.push(record);
         Ok(service)
+    }
+
+    pub fn head_digest(&self) -> Digest {
+        self.records.last().map_or(Digest::ZERO, |r| r.digest)
+    }
+
+    /// Independently re-hash every record from genesis to head, verifying
+    /// hash-chain continuity and (when frames are retained) frame commitments.
+    pub fn verify_chain(&self) -> bool {
+        let mut expected_prev = Digest::ZERO;
+        for record in &self.records {
+            if record.prev_digest != expected_prev {
+                return false;
+            }
+            let Some(header) = record.bytes.get(..RECORD_PREFIX) else {
+                return false;
+            };
+            if header.get(..4) != Some(b"NLR3".as_slice()) {
+                return false;
+            }
+            if header.get(70..102) != Some(record.prev_digest.as_bytes().as_slice()) {
+                return false;
+            }
+            if header.get(102..134) != Some(record.frame_digest.as_bytes().as_slice()) {
+                return false;
+            }
+            if sha256(header) != record.digest {
+                return false;
+            }
+            if self.retain_frames {
+                let Some(frame) = record.bytes.get(RECORD_PREFIX..) else {
+                    return false;
+                };
+                if sha256(frame) != record.frame_digest {
+                    return false;
+                }
+            } else if record.bytes.len() != RECORD_PREFIX {
+                return false;
+            }
+            expected_prev = record.digest;
+        }
+        true
     }
 
     pub fn execution_fuel(&self) -> usize {
@@ -161,11 +243,9 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         if lemma.width() > N {
             return Err(Rejected::Proof(ProofError::InvalidWidth));
         }
-        if let Some(id) = self
-            .lemmas
-            .iter()
-            .position(|old| old.canonical_bytes() == lemma.canonical_bytes())
-        {
+        if let Some(id) = self.lemmas.iter().position(|old| {
+            old.digest() == lemma.digest() && old.canonical_bytes() == lemma.canonical_bytes()
+        }) {
             return Ok(id as u16);
         }
         if self.lemmas.len() >= MAX_LEMMAS {
@@ -180,6 +260,15 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
 
     pub fn run(&self, flock: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
         self.state.active().run(flock, fuel)
+    }
+
+    pub fn run_in(
+        &self,
+        flock: &Flock<N>,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        self.state.active().run_in(flock, arena, fuel)
     }
 
     pub fn auto_upgrade<'a>(&'a mut self, fuel: &'a mut VerifyFuel) -> ProofAutoUpgrade<'a, C, N> {
@@ -225,8 +314,9 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         } else {
             0
         };
+        let payload_len = if self.retain_frames { frame.len() } else { 0 };
         let size = RECORD_PREFIX
-            .checked_add(frame.len())
+            .checked_add(payload_len)
             .ok_or(Rejected::LedgerFull)?;
         if self
             .ledger_bytes()
@@ -241,10 +331,12 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
             CostImprovement::Depth => 2,
             CostImprovement::Pareto => 3,
         };
-        // Record version, action, policy, fixed-width metadata and the
-        // canonical input frame (includes contract, parent and evidence).
+        let prev_digest = self.head_digest();
+        let frame_digest = sha256(frame);
+        // Record version, action, policy, fixed-width metadata, chain digests
+        // and (in full-frame mode) the canonical input frame.
         let mut bytes = reserved(size).map_err(Rejected::Proof)?;
-        bytes.extend(b"NLR2");
+        bytes.extend(b"NLR3");
         bytes.extend([action as u8, objective]);
         for field in [
             parent,
@@ -258,13 +350,21 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         ] {
             bytes.extend(field.to_le_bytes());
         }
-        bytes.extend_from_slice(frame);
+        bytes.extend_from_slice(prev_digest.as_bytes());
+        bytes.extend_from_slice(frame_digest.as_bytes());
+        let digest = sha256(&bytes);
+        if self.retain_frames {
+            bytes.extend_from_slice(frame);
+        }
         Ok(Record {
             action,
             parent,
             epoch,
             anchor,
             cost,
+            prev_digest,
+            frame_digest,
+            digest,
             bytes,
         })
     }

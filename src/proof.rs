@@ -4,9 +4,9 @@
 use std::marker::PhantomData;
 
 use crate::evolution::Cost;
-use crate::memory::Scratch;
+use crate::memory::{Arena, Scratch};
 use crate::tags::{
-    Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight,
+    Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Sheep,
 };
 use crate::{Fuel, OutOfFuel};
 
@@ -222,6 +222,26 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
     pub fn run(&self, input: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
         fuel.reserve(self.execution_fuel())?;
         let mut wires = Scratch::copy_from(input.by_tag())?;
+        self.execute_on(&mut wires)
+    }
+
+    /// Execute using a reusable host-owned arena without touching the global
+    /// allocator. An undersized arena fails before spending execution fuel.
+    pub fn run_in(
+        &self,
+        input: &Flock<N>,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        if arena.capacity() < N {
+            return Err(RunError::AllocationFailed);
+        }
+        fuel.reserve(self.execution_fuel())?;
+        let mut wires = arena.borrow_sheep(input.by_tag())?;
+        self.execute_on(&mut wires)
+    }
+
+    fn execute_on(&self, wires: &mut [Sheep]) -> Result<C::Output, RunError> {
         for &Merge(a, b) in &self.program {
             let left = *wires.get(a).ok_or(RunError::InvalidProgram)?;
             let right = *wires.get(b).ok_or(RunError::InvalidProgram)?;

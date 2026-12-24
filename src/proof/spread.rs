@@ -5,7 +5,11 @@
 use std::marker::PhantomData;
 
 use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, left_mask, reserved};
-use crate::{Fuel, memory::Scratch, spread::sealed::Mode};
+use crate::{
+    Fuel,
+    memory::{Arena, Scratch},
+    spread::sealed::Mode,
+};
 
 /// Both operations require i < j < N. A successful probe returns true immediately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +219,26 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
         fuel.reserve(if M::FIXED { self.max_fuel() } else { N })?;
         let mut wires = Scratch::copy_from(input)?;
+        self.execute_on(&mut wires, fuel)
+    }
+
+    /// Execute using a reusable host-owned arena without touching the global
+    /// allocator. An undersized arena fails before spending execution fuel.
+    pub fn run_in(
+        &self,
+        input: &[u16; N],
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<bool, RunError> {
+        if arena.capacity() < N {
+            return Err(RunError::AllocationFailed);
+        }
+        fuel.reserve(if M::FIXED { self.max_fuel() } else { N })?;
+        let mut wires = arena.borrow_u16(input)?;
+        self.execute_on(&mut wires, fuel)
+    }
+
+    fn execute_on(&self, wires: &mut [u16], fuel: &mut Fuel) -> Result<bool, RunError> {
         let prefix = self
             .program
             .get(..self.max)
@@ -222,12 +246,12 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         let mut hit = false;
         if M::FIXED {
             for &step in prefix {
-                hit |= step.execute(&mut wires, K)?;
+                hit |= step.execute(wires, K)?;
             }
         } else {
             for &step in prefix {
                 fuel.reserve(1)?;
-                if step.execute(&mut wires, K)? {
+                if step.execute(wires, K)? {
                     return Ok(true);
                 }
             }

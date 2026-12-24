@@ -2,6 +2,7 @@
 
 use super::wire::{Reduction, decode_header};
 use super::{Merge, ProofError, Rewrite, Selection, SelectionContract, VerifyFuel, reserved};
+use crate::digest::{Digest, sha256};
 use ProofError::BadCertificate;
 use std::marker::PhantomData;
 
@@ -22,6 +23,7 @@ pub struct CertifiedLemma<C> {
     before: Vec<Merge>,
     after: Vec<Merge>,
     bytes: Vec<u8>,
+    digest: Digest,
     proof_bytes: usize,
     observation: PhantomData<C>,
 }
@@ -42,11 +44,13 @@ impl<C: SelectionContract> CertifiedLemma<C> {
         source.check_upgrade(&after, &proof, fuel)?;
         let mut copy = reserved(bytes.len())?;
         copy.extend_from_slice(bytes);
+        let digest = sha256(&copy);
         Ok(Self {
             width: W,
             before,
             after,
             bytes: copy,
+            digest,
             proof_bytes: proof.len() * 3,
             observation: PhantomData,
         })
@@ -54,6 +58,10 @@ impl<C: SelectionContract> CertifiedLemma<C> {
 
     pub fn width(&self) -> usize {
         self.width
+    }
+
+    pub fn digest(&self) -> Digest {
+        self.digest
     }
 
     /// Encoded bytes of the primitive derivation, excluding both schedules.
