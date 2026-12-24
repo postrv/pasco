@@ -6,7 +6,7 @@ pub(crate) fn weak_orders() -> impl Iterator<Item = Values> {
     (0..256u16)
         .map(|n| std::array::from_fn(|i| (n >> (2 * (3 - i))) & 3))
         .filter(|ranks: &Values| {
-            let max = *ranks.iter().max().unwrap();
+            let max = ranks.iter().copied().fold(0, u16::max);
             (0..=max).all(|r| ranks.contains(&r))
         })
 }

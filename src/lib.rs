@@ -12,8 +12,19 @@
 //! assert_eq!(cheaper.run([42, 65, 48, 57], &mut fuel), Ok((42, 65)));
 //! ```
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
+
 pub mod evolution;
 pub mod farm;
+mod memory;
 mod orders;
 mod plan;
 pub mod proof;

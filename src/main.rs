@@ -1,3 +1,13 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
+
 use std::{env, process::ExitCode};
 
 use newlang::farm::{Disclosure, Noticeboard, WeighIn};
@@ -6,8 +16,8 @@ use newlang::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: newlang [search MAX_CHECKS | check PLAN | propose PLAN]";
 
-fn baseline() -> Verified<Sort4> {
-    verify(&BASELINE.parse().unwrap()).expect("the baseline sorts four values")
+fn baseline() -> Result<Verified<Sort4>, &'static str> {
+    verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")
 }
 
 fn inspect<T: Theory>(name: &str, plan: &Plan) {
@@ -36,19 +46,19 @@ fn improve<T: Theory>(name: &str, start: Verified<T>, limit: usize) -> Verified<
     search.best
 }
 
-fn demo(limit: usize) {
+fn demo(limit: usize) -> Result<(), &'static str> {
     println!("Starting from {BASELINE}  (6 steps)");
-    let sorted = improve("Sort4", baseline(), limit);
+    let sorted = improve("Sort4", baseline()?, limit);
     let endpoints = improve("Extrema4", sorted.into(), limit);
 
     println!("\nChecking the selected Extrema4 plan against both contracts");
     inspect::<Sort4>("Sort4", endpoints.plan());
     inspect::<Extrema4>("Extrema4", endpoints.plan());
-    weigh_in(&endpoints);
+    weigh_in(&endpoints)
 }
 
-fn propose(plan: &Plan) {
-    let mut endpoints: Verified<Extrema4> = baseline().into();
+fn propose(plan: &Plan) -> Result<(), &'static str> {
+    let mut endpoints: Verified<Extrema4> = baseline()?.into();
     println!("One proposal for Extrema4");
     match endpoints.try_improve(plan) {
         Ok(true) => println!("  Verified and cheaper. Replaced the baseline."),
@@ -63,15 +73,15 @@ fn propose(plan: &Plan) {
         endpoints.plan(),
         endpoints.plan().cost()
     );
-    weigh_in(&endpoints);
+    weigh_in(&endpoints)
 }
 
-fn weigh_in(endpoints: &Verified<Extrema4>) {
+fn weigh_in(endpoints: &Verified<Extrema4>) -> Result<(), &'static str> {
     println!("\nPrivate weigh-in, four comparisons per batch");
     let mut board = Noticeboard::default();
     let sample = WeighIn::new([42, 65, 48, 57], board.disclosure());
     let mut fuel = Fuel::new(4);
-    if let Err(e) = sample.assess(&baseline().into(), &mut fuel) {
+    if let Err(e) = sample.assess(&baseline()?.into(), &mut fuel) {
         println!(
             "  Baseline denied. Needs {} units, {} remain.",
             e.needed, e.available
@@ -79,47 +89,58 @@ fn weigh_in(endpoints: &Verified<Extrema4>) {
     }
     let Ok(finding) = sample.assess(endpoints, &mut fuel) else {
         println!("  Selected plan also exceeds the budget. Nothing posted.");
-        return;
+        return Ok(());
     };
     println!("  Selected plan ran. {} fuel left.", fuel.remaining());
 
     let private = WeighIn::new([54, 52, 63, 51], Disclosure::Private);
-    let sealed = private.assess(endpoints, &mut Fuel::new(4)).unwrap();
+    let sealed = private
+        .assess(endpoints, &mut Fuel::new(4))
+        .map_err(|_| "The private batch exceeded the execution budget.")?;
     println!(
         "  Post a private result    {:?}",
         board.permit().post(&sealed)
     );
-    board.permit().post(&finding).unwrap();
-    println!("  Post the ≥10 kg flag     {}", board.posted().unwrap());
+    board
+        .permit()
+        .post(&finding)
+        .map_err(|_| "The board refused the approved flag.")?;
+    let flag = board.posted().ok_or("The board did not record the flag.")?;
+    println!("  Post the ≥10 kg flag     {flag}");
     println!(
         "  Post a second time       {:?}",
         board.permit().post(&finding)
     );
+    Ok(())
 }
 
 fn cli(args: &[String]) -> Result<(), &'static str> {
     match args {
-        [] => demo(10_000),
+        [] => demo(10_000)?,
         [cmd] if cmd == "--help" || cmd == "-h" => println!("{USAGE}"),
         [cmd, limit] if cmd == "search" => demo(
             limit
                 .parse()
                 .map_err(|_| "Expected a nonnegative number of checks.")?,
-        ),
+        )?,
         [cmd, gates @ ..] if cmd == "check" => {
             let plan = gates.join(" ").parse::<Plan>()?;
             println!("Proposal costs {} comparisons", plan.cost());
             inspect::<Sort4>("Sort4", &plan);
             inspect::<Extrema4>("Extrema4", &plan);
         }
-        [cmd, gates @ ..] if cmd == "propose" => propose(&gates.join(" ").parse()?),
+        [cmd, gates @ ..] if cmd == "propose" => propose(&gates.join(" ").parse()?)?,
         _ => return Err(USAGE),
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    match cli(&env::args().skip(1).collect::<Vec<_>>()) {
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 arguments."))
+        .collect::<Result<Vec<_>, _>>();
+    match args.and_then(|args| cli(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");

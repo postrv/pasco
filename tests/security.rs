@@ -119,7 +119,7 @@ fn spread_frames_match_the_requested_predicate_and_width() {
     let mut budget = VerifyFuel::new(1 + bytes.len() + 8);
     let checked = verify_spread::<4, 10, Oblivious>(&bytes, &mut budget).unwrap();
     assert_eq!(budget.remaining(), 0);
-    assert_eq!(checked.run(&[4, 5, 6, 14], &mut Fuel::new(4)), Ok(true));
+    assert_eq!(checked.run(&[4, 5, 6, 14], &mut Fuel::new(8)), Ok(true));
     let mut fuel = VerifyFuel::new(1000);
     assert_eq!(
         verify_spread::<4, 100, Oblivious>(&bytes, &mut fuel).unwrap_err(),
@@ -208,4 +208,108 @@ fn a_full_history_preserves_the_last_committed_state() {
         Err(Rejected::LedgerFull)
     ));
     assert_eq!(service.cost().depth, 3);
+}
+
+#[test]
+fn the_host_declines_mismatched_headers_before_body_charges() {
+    use newlang::evolution::ProofLimits;
+    let limits = ProofLimits {
+        max_proof_bytes: 2,
+        ..ProofLimits::default()
+    };
+    let mut service = Host::deploy_with_limits(
+        &SCAN,
+        3,
+        CostImprovement::Depth,
+        limits,
+        &mut VerifyFuel::new(7),
+    )
+    .unwrap();
+    let other = encode_upgrade::<MinWeight, 4>(1, &TREE, &ROTATE).unwrap();
+    let long = encode_upgrade::<MinSheepIndependent, 4>(1, &[Merge(0, 0); 4], &[]).unwrap();
+    for (bytes, reason) in [
+        (other, Rejected::Proof(ProofError::WrongContract)),
+        (frame(0), Rejected::Proof(ProofError::StaleRevision)),
+        (
+            long,
+            Rejected::WorkLimit {
+                needed: 4,
+                limit: 3,
+            },
+        ),
+        (frame(1), Rejected::Proof(ProofError::TooLarge)),
+    ] {
+        let mut fuel = VerifyFuel::new(22);
+        assert_eq!(
+            service.auto_upgrade(&mut fuel).try_upgrade(&bytes),
+            Err(Declined)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        assert_eq!(service.refusals().back().unwrap().reason, reason);
+        assert_eq!(service.revision(), 1);
+    }
+}
+
+#[test]
+fn byte_limits_keep_room_for_delegated_recovery() {
+    use newlang::evolution::ProofLimits;
+    let anchor = host().ledger_bytes();
+    let needed = 3 * anchor + 3; // same merge count, plus one encoded rotation
+    let limited = |max_ledger_bytes| {
+        let limits = ProofLimits {
+            max_proof_bytes: 3,
+            max_ledger_bytes,
+        };
+        Host::deploy_with_limits(
+            &SCAN,
+            3,
+            CostImprovement::Depth,
+            limits,
+            &mut VerifyFuel::new(7),
+        )
+    };
+    assert!(matches!(limited(anchor - 1), Err(Rejected::LedgerFull)));
+    let mut fuel = VerifyFuel::new(200);
+    let mut short = limited(needed - 1).unwrap();
+    assert_eq!(
+        short.auto_upgrade(&mut fuel).try_upgrade(&frame(1)),
+        Err(Declined)
+    );
+    assert_eq!(
+        short.refusals().back().unwrap().reason,
+        Rejected::LedgerFull
+    );
+    assert_eq!(short.ledger_bytes(), anchor);
+    assert_eq!(short.cost().depth, 3);
+    let mut service = limited(needed).unwrap();
+    service
+        .auto_upgrade(&mut fuel)
+        .try_upgrade(&frame(1))
+        .unwrap();
+    assert_eq!(service.ledger_bytes(), needed - anchor);
+    service.rollback_handle().rollback().unwrap();
+    assert_eq!(service.ledger_bytes(), needed);
+    assert_eq!(service.revision(), 3);
+    assert_eq!(service.execution_fuel(), 7);
+    assert_eq!(service.cost().depth, 3);
+}
+
+#[test]
+fn proof_byte_limit_applies_to_registered_declarations_too() {
+    use newlang::evolution::ProofLimits;
+    use newlang::proof::{CertifiedLemma, wire::encode_lemma};
+    let limits = ProofLimits {
+        max_proof_bytes: 2,
+        ..ProofLimits::default()
+    };
+    let mut fuel = VerifyFuel::new(200);
+    let mut service =
+        Host::deploy_with_limits(&SCAN, 3, CostImprovement::Depth, limits, &mut fuel).unwrap();
+    let bytes = encode_lemma::<MinSheepIndependent, 4>(&SCAN, &TREE, &ROTATE).unwrap();
+    let lemma = CertifiedLemma::verify::<4>(&bytes, &mut fuel).unwrap();
+    assert_eq!(
+        service.register_lemma(lemma),
+        Err(Rejected::Proof(ProofError::TooLarge))
+    );
+    assert_eq!(service.revision(), 1);
 }

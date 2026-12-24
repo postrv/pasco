@@ -3,8 +3,8 @@
 
 mod certified;
 pub use certified::{
-    Action, Declined, MAX_LEMMAS, MAX_RECORDS, ProofAutoUpgrade, ProofMigrationPermit,
-    ProofService, Record, RefusedProposal,
+    Action, Declined, MAX_LEMMAS, MAX_RECORDS, ProofAutoUpgrade, ProofLimits, ProofMigrationPermit,
+    ProofService, Record, RefusedProposal, RollbackHandle,
 };
 
 use crate::tags::{Checked, Contract, Flock, Selector, Violation, verify};

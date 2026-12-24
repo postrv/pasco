@@ -225,9 +225,9 @@ The key reads that batch's endpoints from a `Finding` or Boolean from a
 approved flag using a board permit. The batch owner names one destination
 with `board.disclosure()`. The board and policy retain the same identity.
 Findings and reviews from every evaluation share one release allowance.
-A wrong board or occupied slot consumes no allowance. The successful post
-takes the batch's allowance and the board's only slot under an exclusive
-board borrow. A new permit grants neither another release nor read access.
+A wrong board or occupied slot consumes no allowance. A successful
+compare-and-exchange consumes the batch allowance before the permit
+fills the exclusively borrowed board's only slot. A new permit grants neither another release nor read access.
 
 `PrivateFlock::owned` moves a normalized flock behind an opaque handle.
 Selection returns a sealed result readable only with the matching batch
@@ -445,9 +445,13 @@ separate host costs.
 Only [framed bytes](src/proof/wire.rs) enter a delegated proof upgrade.
 The slice-based APIs remain available to trusted Rust for local checking.
 Each funded submission spends one unit before any size check. The decoder
-caps frame length, reserves one unit per byte, checks header counts and
-requires an exact payload length before allocating. It rejects unknown
-opcodes, versions and trailing data. The owner fixes observation, width
+caps frame length and reserves one unit per available header byte up to
+21. The service checks kind, width, observation, parent revision, work
+limit and encoded proof size before charging for or decoding the body.
+A stale proposal therefore costs 22 units regardless of its body size.
+Only after admission does the decoder reserve one unit per remaining
+byte and validate the complete layout before allocating vectors. It
+rejects unknown opcodes, versions and trailing data. The owner fixes observation, width
 and cost policy separately. Spread frames use the same decoder and the
 host supplies both K and the required execution mode.
 
@@ -469,15 +473,23 @@ Transport size, rate limiting and scheduling remain host responsibilities.
 
 The [proof service](src/evolution/certified.rs) records each deployment,
 new lemma, automatic upgrade, committed migration and rollback. Record identity is
-the exact canonical byte sequence. `NLR1`, action and cost objective
-precede six 64-bit fields (parent revision, epoch, anchor revision, work
-limit, work, depth) and the canonical frame. Indexes refer to previous
+the exact canonical byte sequence. `NLR2`, action and cost objective
+precede eight 64-bit fields (parent revision, epoch, anchor revision,
+work limit, proof byte cap, ledger byte cap, work, depth) and the
+canonical frame. Indexes refer to previous
 records in the same immutable prefix. The initial revision is 1. A
 migration starts a new epoch. Owner rollback restores only the current
 epoch's verified anchor and appends a fresh revision, so an earlier
 frame stays stale even if the same program returns. All fallible work
-finishes before installation. The 128-entry ledger reserves room for
-rollback after an automatic change and refuses changes at capacity.
+finishes before installation. An owner may lend a single-use
+`RollbackHandle` that can only restore the current epoch anchor.
+The default ceilings are 8 KiB of encoded rewrites per upgrade or
+registered lemma and 1 MiB of canonical record bytes per service.
+`deploy_with_limits` can tighten both. The service reserves both a
+record slot and the exact byte length of a rollback after an upgrade,
+including across subsequent lemma registrations. The 128-entry cap
+also remains in force. The ledger byte cap measures serialized records.
+Decoded schedules, lemma tables and scratch have separate count bounds.
 
 These bytes support exact comparison within this in-memory experiment.
 The design supplies no authentication, durable storage, cross-service
@@ -486,16 +498,30 @@ replay protection or recovery after process loss.
 ### Bounded execution
 
 Proof interpreters borrow inputs and use fallible, width-bounded heap
-scratch. Execution fuel measures guest instructions. Scratch is bounded
-separately. The proof path uses checked wire access and rejects invalid
-widths, and Clippy checks production proof modules for indexing, unwrap,
-expect and explicit panic. The two fixed-work spread interpreters write
+scratch. The execution price for variable-width programs is N plus
+the number of guest instructions. The N-unit charge covers one bounded
+copy and cleanup of the wires, even when there are zero guest steps.
+Fixed schedules reserve the whole amount before allocation. Adaptive
+schedules reserve N first and pay for each executed step. Use
+`execution_fuel()` on a selection or service and `min_fuel()` and
+`max_fuel()` on certified spread. The work and depth objectives still
+count guest operations. Earlier four-wire languages use inline arrays
+and keep their original step budgets.
+
+The production library and CLI deny Clippy diagnostics for potentially
+panicking indexing, unwrap, expect and explicit panic. The four-wire
+parser and interpreter share a six-variant gate type. These checks
+alone cannot prove absence of every runtime failure. The two fixed-work spread interpreters write
 both comparison outputs and accumulate probe results with bitwise OR.
 The certified interpreter visits a public prefix fixed at verification
 time, including for K = 0. Only adaptive execution can stop based on
 the readings, which the host must first classify as public.
-These are source and guest-trace properties. Compiler output, CPU timing,
-allocator behavior and other system activity remain outside this model.
+[Scratch buffers](src/memory.rs), owned weigh-ins and normalized flocks
+overwrite their wire storage on drop. Compiler barriers are best effort.
+[Rust's black_box documentation](https://doc.rust-lang.org/std/hint/fn.black_box.html)
+expressly disclaims security guarantees. Caller copies, registers, crash
+recovery, physical erasure and constant hardware timing remain outside
+this model.
 
 ### Checking the checker
 

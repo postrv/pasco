@@ -64,7 +64,7 @@ fn tag_rewrites_match_the_four_wire_selector_for_every_priority_and_tie() {
             let batch = flock(weights);
             for program in [&initial, &linear, &balanced, &cached, &restored, &parallel] {
                 assert_eq!(
-                    program.run(&batch, &mut Fuel::new(4)),
+                    program.run(&batch, &mut Fuel::new(program.execution_fuel())),
                     Ok(expected),
                     "priority {order:?}, weights {weights:?}, program {program:?}"
                 );
@@ -90,7 +90,10 @@ fn commuting_either_leaf_pairs_or_whole_subtrees_preserves_minimum_weight() {
                 let batch = flock(weights);
                 let expected = reference.run(&batch, &mut Fuel::new(3)).unwrap();
                 for program in [&original, &next] {
-                    assert_eq!(program.run(&batch, &mut Fuel::new(3)), Ok(expected));
+                    assert_eq!(
+                        program.run(&batch, &mut Fuel::new(program.execution_fuel())),
+                        Ok(expected)
+                    );
                 }
             }
         }

@@ -1,23 +1,13 @@
 //! Owner-controlled proof service. Only canonical bytes cross the proposal
 //! boundary. History is bounded and local to this service.
 
-#![cfg_attr(
-    not(test),
-    deny(
-        clippy::indexing_slicing,
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic
-    )
-)]
-
 use std::collections::VecDeque;
 
 use super::{
     Cost, CostImprovement, Deployment, ExactObservational, Refusal, Rejected, check_limit,
 };
 use crate::Fuel;
-use crate::proof::wire::{Proposal, decode_proposal, encode_upgrade};
+use crate::proof::wire::{decode_header, encode_upgrade};
 use crate::proof::{
     CertifiedLemma, Merge, ProofError, RunError, Selection, SelectionContract, VerifyFuel, reserved,
 };
@@ -26,6 +16,24 @@ use crate::tags::Flock;
 pub const MAX_RECORDS: usize = 128;
 pub const MAX_LEMMAS: usize = 32;
 const AUDIT_WINDOW: usize = 32;
+const RECORD_PREFIX: usize = 6 + 8 * 8;
+
+/// Maximum encoded proof tail per submission and total canonical bytes
+/// across the service history. Owners may tighten either ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofLimits {
+    pub max_proof_bytes: usize,
+    pub max_ledger_bytes: usize,
+}
+
+impl Default for ProofLimits {
+    fn default() -> Self {
+        Self {
+            max_proof_bytes: 8 * 1024,
+            max_ledger_bytes: 1024 * 1024,
+        }
+    }
+}
 
 /// The entire negative response visible through the delegated handle.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +76,7 @@ impl Record {
 pub struct ProofService<C, const N: usize> {
     state: Deployment<Selection<C, N>, CostImprovement, ExactObservational>,
     records: Vec<Record>,
+    limits: ProofLimits,
     refused: VecDeque<RefusedProposal>,
     lemmas: Vec<CertifiedLemma<C>>,
 }
@@ -79,6 +88,22 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         objective: CostImprovement,
         fuel: &mut VerifyFuel,
     ) -> Result<Self, Rejected> {
+        Self::deploy_with_limits(initial, limit, objective, ProofLimits::default(), fuel)
+    }
+
+    pub fn deploy_with_limits(
+        initial: &[Merge],
+        limit: usize,
+        objective: CostImprovement,
+        limits: ProofLimits,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, Rejected> {
+        let defaults = ProofLimits::default();
+        if limits.max_proof_bytes > defaults.max_proof_bytes
+            || limits.max_ledger_bytes > defaults.max_ledger_bytes
+        {
+            return Err(Rejected::Proof(ProofError::TooLarge));
+        }
         check_limit(initial.len(), limit)?;
         let anchor = Selection::verify(initial, fuel).map_err(Rejected::Proof)?;
         let mut refused = VecDeque::new();
@@ -87,6 +112,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
             .map_err(|_| Rejected::Proof(ProofError::AllocationFailed))?;
         let mut service = Self {
             state: Deployment::new(anchor, limit, objective, ExactObservational),
+            limits,
             records: reserved(MAX_RECORDS).map_err(Rejected::Proof)?,
             lemmas: reserved(MAX_LEMMAS).map_err(Rejected::Proof)?,
             refused,
@@ -95,6 +121,14 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         let record = service.prepare(Action::Deploy, service.cost(), &frame)?;
         service.records.push(record);
         Ok(service)
+    }
+
+    pub fn execution_fuel(&self) -> usize {
+        self.state.active().execution_fuel()
+    }
+
+    pub fn ledger_bytes(&self) -> usize {
+        self.records.iter().map(|record| record.bytes.len()).sum()
     }
 
     pub fn cost(&self) -> Cost {
@@ -121,6 +155,9 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
     /// Owner-only. IDs are local positions in this observation's immutable
     /// table. Re-registering identical bytes returns the original ID.
     pub fn register_lemma(&mut self, lemma: CertifiedLemma<C>) -> Result<u16, Rejected> {
+        if lemma.proof_bytes() > self.limits.max_proof_bytes {
+            return Err(Rejected::Proof(ProofError::TooLarge));
+        }
         if lemma.width() > N {
             return Err(Rejected::Proof(ProofError::InvalidWidth));
         }
@@ -173,6 +210,32 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
             Action::Deploy | Action::Migrate => parent + 1,
             _ => self.records.last().ok_or(Rejected::NoReplacement)?.anchor,
         };
+        // The rollback frame repeats the anchor schedule with a new revision
+        // of exactly the same encoded length. Never spend its byte allowance.
+        let needs_rollback = action == Action::Upgrade
+            || (action == Action::RegisterLemma && self.state.replacement.is_some());
+        let headroom = if needs_rollback {
+            self.records
+                .iter()
+                .rev()
+                .find(|r| matches!(r.action, Action::Deploy | Action::Migrate))
+                .ok_or(Rejected::NoReplacement)?
+                .bytes
+                .len()
+        } else {
+            0
+        };
+        let size = RECORD_PREFIX
+            .checked_add(frame.len())
+            .ok_or(Rejected::LedgerFull)?;
+        if self
+            .ledger_bytes()
+            .checked_add(size)
+            .and_then(|n| n.checked_add(headroom))
+            .is_none_or(|n| n > self.limits.max_ledger_bytes)
+        {
+            return Err(Rejected::LedgerFull);
+        }
         let objective = match self.state.step {
             CostImprovement::Work => 1,
             CostImprovement::Depth => 2,
@@ -180,14 +243,16 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         };
         // Record version, action, policy, fixed-width metadata and the
         // canonical input frame (includes contract, parent and evidence).
-        let mut bytes = reserved(6 + 6 * 8 + frame.len()).map_err(Rejected::Proof)?;
-        bytes.extend(b"NLR1");
+        let mut bytes = reserved(size).map_err(Rejected::Proof)?;
+        bytes.extend(b"NLR2");
         bytes.extend([action as u8, objective]);
         for field in [
             parent,
             epoch,
             anchor,
             self.state.limit as u64,
+            self.limits.max_proof_bytes as u64,
+            self.limits.max_ledger_bytes as u64,
             cost.work as u64,
             cost.depth as u64,
         ] {
@@ -205,23 +270,14 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
     }
 
     fn install(&mut self, bytes: &[u8], fuel: &mut VerifyFuel) -> Result<(), Rejected> {
-        let Proposal::Selection {
-            width,
-            observation,
-            revision,
-            candidate,
-            proof,
-        } = decode_proposal(bytes, fuel).map_err(Rejected::Proof)?
-        else {
-            return Err(Rejected::Proof(ProofError::WrongContract));
-        };
-        if width != N || observation != C::OBSERVATION {
-            return Err(Rejected::Proof(ProofError::WrongContract));
-        }
-        if revision != self.revision() {
-            return Err(Rejected::Proof(ProofError::StaleRevision));
-        }
-        check_limit(candidate.len(), self.state.limit)?;
+        let (candidate, proof) = decode_header(bytes, fuel)
+            .map_err(Rejected::Proof)?
+            .selection::<C, N>(
+                self.revision(),
+                self.state.limit,
+                self.limits.max_proof_bytes,
+                fuel,
+            )?;
         let next = self
             .state
             .active()
@@ -255,7 +311,12 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         })
     }
 
-    /// Owner only. Retain every revision and restore the verified anchor of
+    /// Delegate just one attempt to restore this epoch's anchor.
+    pub fn rollback_handle(&mut self) -> RollbackHandle<'_, C, N> {
+        RollbackHandle(self)
+    }
+
+    /// Retain every revision and restore the verified anchor of
     /// this epoch, without restoring fuel or reusing an old revision.
     pub fn rollback(&mut self) -> Result<(), Rejected> {
         if self.state.replacement.is_none() {
@@ -268,6 +329,29 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         self.state.replacement = None;
         self.records.push(record);
         Ok(())
+    }
+}
+
+/// A single-use recovery capability with no migration or registration API.
+///
+/// ```compile_fail,E0599
+/// use newlang::{evolution::RollbackHandle, proof::CertifiedLemma, tags::MinWeight};
+/// fn add(mut h: RollbackHandle<'_, MinWeight, 4>, lemma: CertifiedLemma<MinWeight>) {
+///     h.register_lemma(lemma).unwrap();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use newlang::{evolution::RollbackHandle, proof::VerifyFuel, tags::MinWeight};
+/// fn migrate(mut h: RollbackHandle<'_, MinWeight, 4>, fuel: &mut VerifyFuel) {
+///     h.authorize_migration(&[], fuel).unwrap().commit();
+/// }
+/// ```
+pub struct RollbackHandle<'a, C, const N: usize>(&'a mut ProofService<C, N>);
+
+impl<C: SelectionContract, const N: usize> RollbackHandle<'_, C, N> {
+    pub fn rollback(self) -> Result<(), Rejected> {
+        self.0.rollback()
     }
 }
 

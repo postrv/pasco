@@ -101,7 +101,9 @@ pub fn verify<T: Theory>(plan: &Plan) -> Result<Verified<T>, Counterexample> {
     })
 }
 
-/// A host-owned balance. One unit pays for one compare-exchange instruction.
+/// A host-owned balance. Variable-width proofs charge one unit per input
+/// wire for scratch and one per guest step. Fixed four-wire plans use
+/// inline arrays and charge only guest steps.
 #[derive(Debug)]
 pub struct Fuel(usize);
 

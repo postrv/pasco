@@ -44,6 +44,12 @@ pub struct WeighIn<const N: usize = 4> {
     batch: Arc<Batch>,
 }
 
+impl<const N: usize> Drop for WeighIn<N> {
+    fn drop(&mut self) {
+        crate::memory::clear(self.kg.as_mut_slice());
+    }
+}
+
 /// The verified range. Only the batch owner can inspect its endpoints.
 pub struct Finding {
     range: (u16, u16),
@@ -272,15 +278,18 @@ impl Permit<'_> {
         if !Arc::ptr_eq(&board.identity, &destination.0) {
             return Err(Denied::WrongBoard);
         }
-        // Only this board can consume this batch's release, and the permit
-        // holds an exclusive borrow of it throughout the checks and commit.
-        if batch.released.load(Ordering::Relaxed) {
-            return Err(Denied::AlreadyReleased);
-        }
+        // A full board must not consume a new batch's release.
         if board.posted.is_some() {
-            return Err(Denied::AlreadyPosted);
+            return Err(if batch.released.load(Ordering::Acquire) {
+                Denied::AlreadyReleased
+            } else {
+                Denied::AlreadyPosted
+            });
         }
-        batch.released.store(true, Ordering::Relaxed);
+        batch
+            .released
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Denied::AlreadyReleased)?;
         board.posted = Some(flag);
         Ok(())
     }

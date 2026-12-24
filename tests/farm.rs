@@ -107,7 +107,7 @@ fn only_the_key_for_this_flock_can_read_its_selected_tag() {
     let mut short = Fuel::new(2);
     assert!(private.select(&service, &mut short).is_err());
     assert_eq!(short.remaining(), 2);
-    let selected = private.select(&service, &mut Fuel::new(3)).unwrap();
+    let selected = private.select(&service, &mut Fuel::new(7)).unwrap();
     assert_eq!(owner.read_selection(&selected), Some(Tag(20)));
     assert_eq!(stranger.read_selection(&selected), None);
 }

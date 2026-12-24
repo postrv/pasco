@@ -1,4 +1,3 @@
-use newlang::Fuel;
 use newlang::proof::spread::{
     Claim,
     Step::{Compare, Probe},
@@ -6,6 +5,7 @@ use newlang::proof::spread::{
 };
 use newlang::proof::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel};
 use newlang::spread::{Adaptive, Oblivious};
+use newlang::{Fuel, OutOfFuel};
 
 #[test]
 fn local_claims_and_final_coverage_are_both_required() {
@@ -69,7 +69,30 @@ fn width_and_cost_are_checked_before_allocation() {
         ProofError::TooLarge
     );
     let one = verify::<1, 1, Oblivious>(&[], &[], &mut budget).unwrap();
-    assert_eq!(one.run(&[65535], &mut Fuel::new(0)), Ok(false));
+    assert_eq!(one.run(&[65535], &mut Fuel::new(1)), Ok(false));
+}
+
+#[test]
+fn zero_steps_still_require_fuel_to_copy_the_largest_input() {
+    let fixed =
+        verify::<MAX_WIDTH, 0, Oblivious>(&[], &[], &mut VerifyFuel::new(MAX_WIDTH)).unwrap();
+    assert_eq!((fixed.min_work(), fixed.max_work()), (0, 0));
+    assert_eq!((fixed.min_fuel(), fixed.max_fuel()), (MAX_WIDTH, MAX_WIDTH));
+    let input = [0; MAX_WIDTH];
+    for available in [0, MAX_WIDTH - 1] {
+        let mut short = Fuel::new(available);
+        assert_eq!(
+            fixed.run(&input, &mut short),
+            Err(RunError::Fuel(OutOfFuel {
+                needed: MAX_WIDTH,
+                available
+            }))
+        );
+        assert_eq!(short.remaining(), available);
+    }
+    let mut exact = Fuel::new(MAX_WIDTH);
+    assert_eq!(fixed.run(&input, &mut exact), Ok(true));
+    assert_eq!(exact.remaining(), 0);
 }
 
 #[test]
@@ -86,7 +109,7 @@ fn the_largest_admitted_network_handles_both_extremes() {
     let mut input = [1; MAX_WIDTH];
     input[0] = u16::MAX;
     input[last] = 0;
-    let mut fuel = Fuel::new(MAX_STEPS);
+    let mut fuel = Fuel::new(MAX_WIDTH + MAX_STEPS);
     assert_eq!(fixed.run(&input, &mut fuel), Ok(true));
     assert_eq!(fuel.remaining(), 0);
 }
@@ -98,7 +121,7 @@ fn a_zero_threshold_always_exits_at_the_first_probe() {
     let mut budget = VerifyFuel::new(12);
     let zero = verify::<2, 0, Oblivious>(&steps, &claims, &mut budget).unwrap();
     assert_eq!((zero.min_work(), zero.max_work()), (1, 1));
-    let mut exact = Fuel::new(1);
+    let mut exact = Fuel::new(3);
     assert_eq!(zero.run(&[3, 3], &mut exact), Ok(true));
     assert_eq!(exact.remaining(), 0);
     assert_eq!(
@@ -107,12 +130,27 @@ fn a_zero_threshold_always_exits_at_the_first_probe() {
     );
     let public = verify::<2, 65535, Adaptive>(&steps, &claims, &mut budget).unwrap();
     assert_eq!((public.min_work(), public.max_work()), (1, 2));
-    assert_eq!(public.run(&[65535, 0], &mut Fuel::new(1)), Ok(true));
+    assert_eq!((public.min_fuel(), public.max_fuel()), (3, 4));
     let mut short = Fuel::new(1);
-    assert!(matches!(
+    assert_eq!(
+        public.run(&[65535, 0], &mut short),
+        Err(RunError::Fuel(OutOfFuel {
+            needed: 2,
+            available: 1
+        }))
+    );
+    assert_eq!(short.remaining(), 1);
+    let mut exact = Fuel::new(public.min_fuel());
+    assert_eq!(public.run(&[65535, 0], &mut exact), Ok(true));
+    assert_eq!(exact.remaining(), 0);
+    let mut short = Fuel::new(public.min_fuel());
+    assert_eq!(
         public.run(&[65535, 1], &mut short),
-        Err(RunError::Fuel(_))
-    ));
+        Err(RunError::Fuel(OutOfFuel {
+            needed: 1,
+            available: 0
+        }))
+    );
     assert_eq!(short.remaining(), 0);
 }
 
@@ -122,7 +160,7 @@ fn zero_threshold_still_checks_the_claims_but_needs_no_extrema() {
     let mut budget = VerifyFuel::new(10);
     let claims = propose::<4>(&steps).unwrap();
     let fixed = verify::<4, 0, Oblivious>(&steps, &claims, &mut budget).unwrap();
-    assert_eq!(fixed.run(&[0; 4], &mut Fuel::new(1)), Ok(true));
+    assert_eq!(fixed.run(&[0; 4], &mut Fuel::new(5)), Ok(true));
     let forged = [Claim { min: 1, max: 1 }];
     assert_eq!(
         verify::<4, 0, Oblivious>(&steps, &forged, &mut budget).unwrap_err(),
@@ -136,7 +174,7 @@ fn the_final_test_covers_both_orders_even_without_a_comparator() {
     let mut budget = VerifyFuel::new(2 + 2 * 5);
     let fixed = verify::<2, 10, Oblivious>(&[], &[], &mut budget).unwrap();
     for input in [[10, 0], [0, 10]] {
-        assert_eq!(fixed.run(&input, &mut Fuel::new(0)), Ok(true));
+        assert_eq!(fixed.run(&input, &mut Fuel::new(2)), Ok(true));
     }
     assert_eq!(budget.remaining(), 0);
 }
@@ -172,7 +210,7 @@ fn extrema_in_separate_halves_need_a_cross_probe_and_a_second_charge() {
         ([9, 6, 5, 6, 5, 1, 0, 5], false, 11),
         ([0, 10, 5, 5, 5, 5, 5, 5], true, 5),
     ] {
-        let mut fuel = Fuel::new(11);
+        let mut fuel = Fuel::new(8 + 11);
         assert_eq!(checked.run(&input, &mut fuel), Ok(flag));
         assert_eq!(fuel.remaining(), 11 - work);
     }
@@ -204,13 +242,13 @@ fn sixteen_wires_charge_independent_checker_and_execution_budgets() {
     input[8] = 40;
     for (high, expected) in [(139, false), (140, true)] {
         input[2] = high;
-        let mut short = Fuel::new(28);
+        let mut short = Fuel::new(44);
         assert!(matches!(
             fixed.run(&input, &mut short),
             Err(RunError::Fuel(_))
         ));
-        assert_eq!(short.remaining(), 28);
-        assert_eq!(fixed.run(&input, &mut Fuel::new(29)), Ok(expected));
+        assert_eq!(short.remaining(), 44);
+        assert_eq!(fixed.run(&input, &mut Fuel::new(45)), Ok(expected));
     }
 }
 
@@ -227,17 +265,17 @@ fn a_symbolic_proof_grants_no_read_or_publication_authority() {
     let mut board = Noticeboard::default();
     let (private, owner) = WeighIn::try_owned(&readings, Disclosure::Private).unwrap();
     let (approved, stranger) = WeighIn::try_owned(&readings, board.disclosure()).unwrap();
-    let mut short = Fuel::new(28);
+    let mut short = Fuel::new(44);
     assert!(private.review_certified(&fixed, &mut short).is_err());
-    assert_eq!(short.remaining(), 28);
+    assert_eq!(short.remaining(), 44);
     let review = private
-        .review_certified(&fixed, &mut Fuel::new(29))
+        .review_certified(&fixed, &mut Fuel::new(45))
         .unwrap();
     assert_eq!(owner.read_review(&review), Some(true));
     assert_eq!(stranger.read_review(&review), None);
     assert_eq!(board.permit().post_review(&review), Err(Denied::Private));
     let review = approved
-        .review_certified(&fixed, &mut Fuel::new(29))
+        .review_certified(&fixed, &mut Fuel::new(45))
         .unwrap();
     board.permit().post_review(&review).unwrap();
     assert_eq!(board.posted(), Some(true));

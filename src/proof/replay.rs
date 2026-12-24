@@ -1,6 +1,6 @@
 //! Primitive rewrite replay and closed, observation-specific derived rules.
 
-use super::wire::{Proposal, decode_proposal};
+use super::wire::{Reduction, decode_header};
 use super::{Merge, ProofError, Rewrite, Selection, SelectionContract, VerifyFuel, reserved};
 use ProofError::BadCertificate;
 use std::marker::PhantomData;
@@ -22,6 +22,7 @@ pub struct CertifiedLemma<C> {
     before: Vec<Merge>,
     after: Vec<Merge>,
     bytes: Vec<u8>,
+    proof_bytes: usize,
     observation: PhantomData<C>,
 }
 
@@ -29,19 +30,11 @@ impl<C: SelectionContract> CertifiedLemma<C> {
     /// Both sides reduce all W live inputs to wire zero. Replaying without
     /// a library means a declaration can use primitive rules only.
     pub fn verify<const W: usize>(bytes: &[u8], fuel: &mut VerifyFuel) -> Result<Self, ProofError> {
-        let Proposal::Lemma {
-            width,
-            observation,
+        let Reduction {
             before,
             after,
             proof,
-        } = decode_proposal(bytes, fuel)?
-        else {
-            return Err(ProofError::WrongContract);
-        };
-        if width != W || observation != C::OBSERVATION {
-            return Err(ProofError::WrongContract);
-        }
+        } = decode_header(bytes, fuel)?.lemma::<C, W>(fuel)?;
         if before.is_empty() || after.len() > before.len() {
             return Err(BadCertificate);
         }
@@ -50,16 +43,22 @@ impl<C: SelectionContract> CertifiedLemma<C> {
         let mut copy = reserved(bytes.len())?;
         copy.extend_from_slice(bytes);
         Ok(Self {
-            width,
+            width: W,
             before,
             after,
             bytes: copy,
+            proof_bytes: proof.len() * 3,
             observation: PhantomData,
         })
     }
 
     pub fn width(&self) -> usize {
         self.width
+    }
+
+    /// Encoded bytes of the primitive derivation, excluding both schedules.
+    pub fn proof_bytes(&self) -> usize {
+        self.proof_bytes
     }
 
     pub fn canonical_bytes(&self) -> &[u8] {

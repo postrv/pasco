@@ -62,7 +62,10 @@ fn tagged_upgrade() {
             depth: 15
         }
     );
-    assert_eq!(service.run(&tied, &mut Fuel::new(15)), Ok(Tag(1)));
+    assert_eq!(
+        service.run(&tied, &mut Fuel::new(service.execution_fuel())),
+        Ok(Tag(1))
+    );
 
     let mut crossed = balanced.clone();
     crossed[..3].copy_from_slice(&[Merge(0, 2), Merge(1, 3), Merge(0, 1)]);
@@ -102,7 +105,10 @@ fn tagged_upgrade() {
     let next = weight
         .check_upgrade(&crossed, &crossing, &mut weight_budget)
         .unwrap();
-    assert_eq!(next.run(&tied, &mut Fuel::new(15)), Ok(40));
+    assert_eq!(
+        next.run(&tied, &mut Fuel::new(next.execution_fuel())),
+        Ok(40)
+    );
     let swap =
         encode_upgrade::<MinSheepIndependent, N>(service.revision(), &crossed, &crossing).unwrap();
     let mut budget = VerifyFuel::new(1 + swap.len() + 66 + ingress + 63);
@@ -122,7 +128,10 @@ fn tagged_upgrade() {
         .unwrap();
     assert_eq!(budget.remaining(), 0);
     assert_eq!(service.cost(), Cost { work: 15, depth: 4 });
-    assert_eq!(service.run(&tied, &mut Fuel::new(15)), Ok(Tag(1)));
+    assert_eq!(
+        service.run(&tied, &mut Fuel::new(service.execution_fuel())),
+        Ok(Tag(1))
+    );
     println!("Scan16 → BalancedTree16 in 17 rotations, {ingress} ingress units and 63 proof units");
     println!("Depth 15 → 4, work 15 → 15, winning tag 1 → 1");
 
@@ -131,7 +140,10 @@ fn tagged_upgrade() {
         .unwrap()
         .commit();
     assert_eq!(service.epoch(), 1);
-    assert_eq!(service.run(&tied, &mut Fuel::new(15)), Ok(Tag(2)));
+    assert_eq!(
+        service.run(&tied, &mut Fuel::new(service.execution_fuel())),
+        Ok(Tag(2))
+    );
     println!("Owner migration to the crossed tree starts epoch 1 and selects tag 2.");
 }
 
@@ -161,10 +173,13 @@ fn spread_proofs() {
     {
         let mut public = [0; N];
         public[index] = high;
-        let mut fuel = Fuel::new(23);
+        let mut fuel = Fuel::new(adaptive.max_fuel());
         assert_eq!(adaptive.run(&public, &mut fuel), Ok(expected));
-        assert_eq!(23 - fuel.remaining(), work);
-        assert_eq!(fixed.run(&public, &mut Fuel::new(22)), Ok(expected));
+        assert_eq!(adaptive.max_fuel() - fuel.remaining(), N + work);
+        assert_eq!(
+            fixed.run(&public, &mut Fuel::new(fixed.max_fuel())),
+            Ok(expected)
+        );
     }
     println!("Spread(16, 100) verified in 38 and 39 units");
     println!(

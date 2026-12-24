@@ -4,8 +4,8 @@
 
 use std::marker::PhantomData;
 
-use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, reserved};
-use crate::{Fuel, spread::sealed::Mode};
+use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, left_mask, reserved};
+use crate::{Fuel, memory::Scratch, spread::sealed::Mode};
 
 /// Both operations require i < j < N. A successful probe returns true immediately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +27,9 @@ impl Step {
         let [a, b] = self.pair(wires).ok_or(RunError::InvalidProgram)?;
         match self {
             Step::Compare(..) => {
-                (*a, *b) = ((*a).min(*b), (*a).max(*b));
+                let swap = (*a ^ *b) & !left_mask(*a, *b);
+                *a ^= swap;
+                *b ^= swap;
                 Ok(false)
             }
             Step::Probe(..) => Ok(a.abs_diff(*b) >= threshold),
@@ -196,15 +198,23 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         self.max
     }
 
+    /// The shortest execution, including the initial copy of all N readings.
+    pub fn min_fuel(&self) -> usize {
+        N + self.min
+    }
+
+    /// Enough for any input. Width and step counts are bounded at verification.
+    pub fn max_fuel(&self) -> usize {
+        N + self.max
+    }
+
     /// Oblivious programs reserve the entire charge and visit a public prefix.
     /// This fixes the guest trace without promising constant CPU timing.
-    /// Adaptive programs charge the actual prefix and require public inputs.
+    /// Adaptive programs charge N up front and each subsequent step as it
+    /// executes. They require public inputs.
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
-        if M::FIXED {
-            fuel.reserve(self.max)?;
-        }
-        let mut wires = reserved(N).map_err(|_| RunError::AllocationFailed)?;
-        wires.extend_from_slice(input);
+        fuel.reserve(if M::FIXED { self.max_fuel() } else { N })?;
+        let mut wires = Scratch::copy_from(input)?;
         let prefix = self
             .program
             .get(..self.max)

@@ -104,7 +104,7 @@ fn one_batch_shares_one_release_across_all_results_even_for_false() {
             let mut board = Noticeboard::default();
             let mut other = Noticeboard::default();
             let (batch, owner) = WeighIn::owned(values, board.disclosure());
-            let mut fuel = Fuel::new(12);
+            let mut fuel = Fuel::new(16);
             let review = batch.review(&fixed, &mut fuel).unwrap();
             let finding = batch.assess(&extrema, &mut fuel).unwrap();
             assert_eq!(other.permit().post_review(&review), Err(Denied::WrongBoard));

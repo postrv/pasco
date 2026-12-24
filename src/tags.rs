@@ -3,7 +3,11 @@
 
 use std::{marker::PhantomData, str::FromStr};
 
-use crate::{Fuel, OutOfFuel, Plan, Values, orders::weak_orders, plan::parse_gate};
+use crate::{
+    Fuel, OutOfFuel, Plan, Values,
+    orders::weak_orders,
+    plan::{Gate, parse_gate},
+};
 
 /// A tag cannot accidentally stand in for a weight in a caller's code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -17,6 +21,12 @@ pub struct Sheep {
 
 /// The host normalizes public identities before the guest sees any wires.
 pub struct Flock<const N: usize = 4>(Box<[Sheep; N]>);
+
+impl<const N: usize> Drop for Flock<N> {
+    fn drop(&mut self) {
+        crate::memory::clear(self.0.as_mut_slice());
+    }
+}
 
 impl<const N: usize> Flock<N> {
     pub(crate) fn by_tag(&self) -> &[Sheep; N] {
@@ -42,7 +52,8 @@ impl<const N: usize> TryFrom<&[Sheep; N]> for Flock<N> {
         let mut sheep = crate::proof::reserved(N).map_err(|_| "cannot reserve flock")?;
         sheep.extend_from_slice(input);
         sheep.sort_unstable_by_key(|s| s.tag);
-        if sheep.windows(2).any(|pair| pair[0].tag == pair[1].tag) {
+        if !sheep.is_sorted_by(|a, b| a.tag < b.tag) {
+            crate::memory::clear(&mut sheep);
             return Err("each sheep must have a unique ear tag");
         }
         Ok(Self(
@@ -64,7 +75,7 @@ pub struct Selector {
 
 #[derive(Clone, Debug)]
 struct Choice {
-    pair: (usize, usize),
+    guard: Gate,
     second: Plan,
 }
 
@@ -85,7 +96,7 @@ impl FromStr for Selector {
         Ok(Self {
             first: first.trim().parse()?,
             choice: Some(Choice {
-                pair: parse_gate(guard.trim())?,
+                guard: parse_gate(guard.trim())?,
                 second: second.trim().parse()?,
             }),
         })
@@ -113,20 +124,16 @@ impl Selector {
             return first;
         };
         let second = select(&choice.second);
-        let (i, j) = choice.pair;
-        if flock[i].kg < flock[j].kg {
-            first
-        } else {
-            second
-        }
+        let [a, b] = choice.guard.pair(flock.each_ref());
+        if a.kg < b.kg { first } else { second }
     }
 
     // Rank witnesses use tag i on wire i. The guest cannot inspect tag values.
     fn witness(&self, weights: Values) -> Witness {
-        let flock = std::array::from_fn(|i| Sheep {
-            tag: Tag(i as u16),
-            kg: weights[i],
-        });
+        let mut flock = weights.map(|kg| Sheep { tag: Tag(0), kg });
+        for (i, sheep) in flock.iter_mut().enumerate() {
+            sheep.tag = Tag(i as u16);
+        }
         Witness {
             weights,
             winner: self.winner(&flock).tag.0 as usize,
@@ -319,13 +326,14 @@ pub fn verify<C: Contract>(selector: &Selector) -> Result<Checked<C>, Violation>
     let mut groups = [None; 16];
     for weights in weak_orders() {
         let case = selector.witness(weights);
-        if weights[case.winner] != 0 {
+        if weights.get(case.winner) != Some(&0) {
             return Err(Violation::NotMinimum(case));
         }
         let mask = weights
             .iter()
             .fold(0usize, |m, &w| 2 * m + usize::from(w == 0));
-        let first = *groups[mask].get_or_insert(case);
+        let group = groups.get_mut(mask).ok_or(Violation::NotMinimum(case))?;
+        let first = *group.get_or_insert(case);
         C::check(first, case)?;
     }
     Ok(Checked {

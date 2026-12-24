@@ -73,11 +73,16 @@ fn reuse() {
         kg: if i == 5 || i == 19 { 40 } else { 55 },
     }))
     .unwrap();
-    let winner = service.run(&tied, &mut Fuel::new(31)).unwrap();
+    let winner = service
+        .run(&tied, &mut Fuel::new(service.execution_fuel()))
+        .unwrap();
     let expanded: Vec<_> = (0..4).flat_map(|i| derive(7 * i)).collect();
     let direct = install(&mut service, &target, &expanded);
     let after = service.cost();
-    assert_eq!(service.run(&tied, &mut Fuel::new(31)), Ok(winner));
+    assert_eq!(
+        service.run(&tied, &mut Fuel::new(service.execution_fuel())),
+        Ok(winner)
+    );
     service.rollback().unwrap();
 
     let bytes = encode_lemma::<MinSheepIndependent, 8>(&scan, &tree, &derive(0)).unwrap();
@@ -94,7 +99,10 @@ fn reuse() {
 
     assert_eq!((before.depth, after.depth, after.work), (9, 5, 31));
     assert_eq!(service.cost(), after);
-    assert_eq!(service.run(&tied, &mut Fuel::new(31)), Ok(Tag(5)));
+    assert_eq!(
+        service.run(&tied, &mut Fuel::new(service.execution_fuel())),
+        Ok(Tag(5))
+    );
     assert_eq!((direct, once, cached), (496, 181, 300));
     println!(
         "32 sheep, depth {} → {}, work {}, winning tag {}",
@@ -118,7 +126,10 @@ fn probes() {
     let mut check = VerifyFuel::new(65);
     let program = verify::<4, 10, Adaptive>(&steps, &claims, &mut check).unwrap();
     assert_eq!(check.remaining(), 0);
-    assert_eq!(program.run(&[10, 5, 5, 0], &mut Fuel::new(5)), Ok(true));
+    assert_eq!(
+        program.run(&[10, 5, 5, 0], &mut Fuel::new(program.max_fuel())),
+        Ok(true)
+    );
     println!("01 23 ?01 ?23 ?12 verified in 65 units. The last probe finds the 10 kg gap.");
 }
 

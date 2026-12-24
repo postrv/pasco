@@ -1,19 +1,10 @@
 //! Bounded proofs over variable-width programs. The host picks the width,
 //! observation and budget. A proposer supplies only data.
 
-#![cfg_attr(
-    not(test),
-    deny(
-        clippy::indexing_slicing,
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic
-    )
-)]
-
 use std::marker::PhantomData;
 
 use crate::evolution::Cost;
+use crate::memory::Scratch;
 use crate::tags::{
     Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight,
 };
@@ -27,6 +18,12 @@ pub mod wire;
 pub const MAX_WIDTH: usize = 4096;
 pub const MAX_STEPS: usize = 16_384;
 pub const MAX_REWRITES: usize = 65_535;
+
+// Prefer the left operand on ties. The optimisation barrier is best effort,
+// with no guarantee of constant timing from the compiler or hardware.
+fn left_mask(a: u16, b: u16) -> u16 {
+    std::hint::black_box(0u16.wrapping_sub(u16::from(a <= b)))
+}
 
 /// Execution failure is distinct from an invalid proposal. No guest can
 /// supply an allocator or access scratch storage.
@@ -212,21 +209,26 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         }
     }
 
+    /// One unit per copied record plus one per merge. Both terms are capped
+    /// at verification, so the total fits in usize.
+    pub fn execution_fuel(&self) -> usize {
+        N + self.program.len()
+    }
+
     pub(crate) fn program(&self) -> &[Merge] {
         &self.program
     }
 
     pub fn run(&self, input: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
-        fuel.reserve(self.program.len())?;
-        let mut wires = reserved(N).map_err(|_| RunError::AllocationFailed)?;
-        wires.extend_from_slice(input.by_tag());
+        fuel.reserve(self.execution_fuel())?;
+        let mut wires = Scratch::copy_from(input.by_tag())?;
         for &Merge(a, b) in &self.program {
             let left = *wires.get(a).ok_or(RunError::InvalidProgram)?;
             let right = *wires.get(b).ok_or(RunError::InvalidProgram)?;
             // Read both records and write the same wire for either outcome.
-            let mask = 0u16.wrapping_sub(u16::from(left.kg <= right.kg));
+            let mask = left_mask(left.kg, right.kg);
             let out = wires.get_mut(a.min(b)).ok_or(RunError::InvalidProgram)?;
-            out.kg = left.kg.min(right.kg);
+            out.kg = (left.kg & mask) | (right.kg & !mask);
             out.tag.0 = (left.tag.0 & mask) | (right.tag.0 & !mask);
         }
         Ok(C::observe(*wires.first().ok_or(RunError::InvalidProgram)?))

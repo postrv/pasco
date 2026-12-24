@@ -26,6 +26,8 @@ fn compare_with_oracle(steps: &[Step]) {
     let checked = verify::<4, 10, Adaptive>(steps, &claims, &mut budget).unwrap();
     assert_eq!(checked.min_work(), oracle.min_work());
     assert_eq!(checked.max_work(), oracle.max_work());
+    assert_eq!(checked.min_fuel(), 4 + oracle.min_work());
+    assert_eq!(checked.max_fuel(), 4 + oracle.max_work());
 
     let fixed = verify::<4, 10, Oblivious>(steps, &claims, &mut budget);
     match spread::verify::<Oblivious>(&program) {
@@ -38,7 +40,7 @@ fn compare_with_oracle(steps: &[Step]) {
     let mut cases = 0;
     for input in spread::representatives() {
         let mut old = Fuel::new(steps.len());
-        let mut new = Fuel::new(steps.len());
+        let mut new = Fuel::new(4 + steps.len());
         let expected = oracle.run(input, &mut old).unwrap();
         assert_eq!(
             checked.run(&input, &mut new),
@@ -47,7 +49,7 @@ fn compare_with_oracle(steps: &[Step]) {
         );
         assert_eq!(new.remaining(), old.remaining(), "{steps:?} on {input:?}");
         if let Ok(fixed) = &fixed {
-            let mut fuel = Fuel::new(steps.len());
+            let mut fuel = Fuel::new(4 + steps.len());
             assert_eq!(fixed.run(&input, &mut fuel), Ok(expected));
             assert_eq!(fuel.remaining(), old.remaining());
         }

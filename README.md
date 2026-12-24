@@ -119,7 +119,8 @@ that change on the running tagged service.
 
 The example also checks two ways to decide whether 16 readings span at
 least 100 kg. A fixed program always spends 22 steps. A public early exit
-takes 1 to 23. The [symbolic checker](src/proof/spread.rs) verifies them in
+takes 1 to 23. Execution also pays one unit per input wire for scratch,
+so the two fuel budgets are 38 and 17 to 39. The [symbolic checker](src/proof/spread.rs) verifies them in
 38 and 39 units, respectively. The farm still discloses only its original
 10 kg flag and requires fixed work.
 
@@ -131,8 +132,9 @@ checker can miss.
 
 The owner lends a `ProofAutoUpgrade` handle. Its only operation takes
 bounded [proposal bytes](src/proof/wire.rs). Every funded attempt pays
-one unit and every decoded byte costs one more. Only the owner can see
-the reason for a refusal, commit a migration or roll back a change.
+one unit and every decoded byte costs one more. The host screens the
+header before allocating a body. The owner can inspect refusals and
+commit migrations, or separately delegate a single rollback.
 
 ```rust
 use newlang::evolution::{CostImprovement, Declined, ProofService};
@@ -151,14 +153,15 @@ let frame = encode_upgrade::<MinSheepIndependent, 4>(
 
 service.auto_upgrade(&mut fuel).try_upgrade(&frame).unwrap();
 assert_eq!(service.cost().depth, 2);
-service.rollback().unwrap();
+service.rollback_handle().rollback().unwrap();
 assert_eq!(service.cost().depth, 3);
 assert_eq!(service.auto_upgrade(&mut fuel).try_upgrade(&frame), Err(Declined));
 assert_eq!(service.history().len(), 3);
 ```
 
 [The ledger](src/evolution/certified.rs) stores exact canonical record
-bytes in memory. Rollback appends a revision. The [policy tests](tests/security.rs)
+bytes in memory, capped at 1 MiB per service and 8 KiB per proof.
+Rollback appends a revision. The [policy tests](tests/security.rs)
 cover admission, frame validation, ownership of history and stale revisions.
 
 ## Can the optimizer teach the checker a new rule?

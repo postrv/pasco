@@ -1,9 +1,13 @@
 //! A bounded early-exit language for the proposition "spread is at least 10 kg".
 //! The verifier checks both the returned bit and the number of executed steps.
 
-use std::{marker::PhantomData, str::FromStr};
+use std::{convert::Infallible, hint::black_box, marker::PhantomData, str::FromStr};
 
-use crate::{Fuel, OutOfFuel, Values, orders::weak_orders, plan::parse_gate};
+use crate::{
+    Fuel, OutOfFuel, Values,
+    orders::weak_orders,
+    plan::{Gate, parse_gate},
+};
 
 pub(crate) const THRESHOLD: u16 = 10;
 
@@ -13,8 +17,8 @@ pub(crate) fn at_least_ten(a: u16, b: u16) -> bool {
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    Compare(usize, usize),
-    ReturnIfSpread(usize, usize),
+    Compare(Gate),
+    ReturnIfSpread(Gate),
 }
 
 /// `ij` orders the two current wires. `?ij` returns true immediately if
@@ -35,11 +39,9 @@ impl FromStr for Program {
                 return Err("a spread program can contain at most eight steps");
             }
             steps.push(if let Some(pair) = token.strip_prefix('?') {
-                let (i, j) = parse_gate(pair)?;
-                Step::ReturnIfSpread(i, j)
+                Step::ReturnIfSpread(parse_gate(pair)?)
             } else {
-                let (i, j) = parse_gate(token)?;
-                Step::Compare(i, j)
+                Step::Compare(parse_gate(token)?)
             });
         }
         Ok(Self(steps))
@@ -47,18 +49,25 @@ impl FromStr for Program {
 }
 
 impl Program {
-    // The reference semantics also determine whether early exits vary the work.
-    fn execute(&self, mut wires: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+    // The checker counts every visited step. Public execution instead charges
+    // the caller before each step, so it can also stop on insufficient fuel.
+    fn execute<E>(
+        &self,
+        mut wires: Values,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
         for &step in &self.0 {
-            fuel.reserve(1)?;
+            charge()?;
             match step {
-                Step::Compare(i, j) => {
-                    if wires[i] > wires[j] {
-                        wires.swap(i, j);
+                Step::Compare(gate) => {
+                    let [a, b] = gate.pair(wires.each_mut());
+                    if *a > *b {
+                        std::mem::swap(a, b);
                     }
                 }
-                Step::ReturnIfSpread(i, j) => {
-                    if at_least_ten(wires[i], wires[j]) {
+                Step::ReturnIfSpread(gate) => {
+                    let [a, b] = gate.pair(wires);
+                    if at_least_ten(a, b) {
                         return Ok(true);
                     }
                 }
@@ -74,15 +83,19 @@ impl Program {
         let mut found = false;
         for &step in &self.0 {
             match step {
-                Step::Compare(i, j) => {
-                    let (a, b) = (wires[i], wires[j]);
-                    wires[i] = a.min(b);
-                    wires[j] = a.max(b);
+                Step::Compare(gate) => {
+                    let [a, b] = gate.pair(wires.each_mut());
+                    (*a, *b) = ((*a).min(*b), (*a).max(*b));
                 }
-                Step::ReturnIfSpread(i, j) => found |= at_least_ten(wires[i], wires[j]),
+                Step::ReturnIfSpread(gate) => {
+                    let [a, b] = gate.pair(wires);
+                    found |= black_box(at_least_ten(a, b));
+                }
             }
         }
-        found | at_least_ten(wires[0], wires[3])
+        let result = found | black_box(at_least_ten(wires[0], wires[3]));
+        crate::memory::clear(&mut wires);
+        result
     }
 }
 
@@ -164,7 +177,7 @@ impl<M> Checked<M> {
 impl Checked<Adaptive> {
     /// Public inputs only. A refusal retains the cost of the prefix executed.
     pub fn run(&self, public: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
-        self.program.execute(public, fuel)
+        self.program.execute(public, || fuel.reserve(1))
     }
 }
 
@@ -181,14 +194,18 @@ impl Checked<Oblivious> {
 // All order comparisons and every pairwise threshold decision are preserved.
 pub(crate) fn representatives() -> impl Iterator<Item = Values> {
     weak_orders().flat_map(|ranks| {
-        let gaps = *ranks.iter().max().unwrap() as usize;
-        (0..THRESHOLD.pow(gaps as u32)).map(move |mut code| {
-            let mut levels = [0; 4];
-            for i in 1..=gaps {
-                levels[i] = levels[i - 1] + 1 + code % THRESHOLD;
-                code /= THRESHOLD;
-            }
-            ranks.map(|r| levels[r as usize])
+        let gaps = ranks.into_iter().fold(0, u16::max);
+        (0..THRESHOLD.pow(u32::from(gaps))).map(move |code| {
+            // A reading of rank r is the sum of the first r gaps.
+            ranks.map(|rank| {
+                let mut digits = code;
+                let mut value = 0;
+                for _ in 0..rank {
+                    value += 1 + digits % THRESHOLD;
+                    digits /= THRESHOLD;
+                }
+                value
+            })
         })
     })
 }
@@ -196,21 +213,26 @@ pub(crate) fn representatives() -> impl Iterator<Item = Values> {
 /// Check the flag on all representative inputs. The additional two-run law
 /// for private data is equivalent to equality of minimum and maximum work.
 pub fn verify<M: sealed::Mode>(program: &Program) -> Result<Checked<M>, Violation> {
-    let mut shortest: Option<Trace> = None;
-    let mut longest: Option<Trace> = None;
+    // All-equal inputs miss every probe, so the full length is attainable.
+    let longest = Trace {
+        input: [0; 4],
+        result: false,
+        work: program.0.len(),
+    };
+    let mut shortest = longest;
     for input in representatives() {
-        let mut fuel = Fuel::new(program.0.len());
-        let result = program
-            .execute(input, &mut fuel)
-            .expect("each step executes at most once");
-        let work = program.0.len() - fuel.remaining();
+        let mut work = 0;
+        let Ok(result) = program.execute(input, || {
+            work += 1;
+            Ok::<(), Infallible>(())
+        });
         let trace = Trace {
             input,
             result,
             work,
         };
-        let lo = input.iter().min().unwrap();
-        let hi = input.iter().max().unwrap();
+        let lo = input.into_iter().fold(u16::MAX, u16::min);
+        let hi = input.into_iter().fold(0, u16::max);
         if result != (hi - lo >= THRESHOLD) {
             return Err(Violation::WrongFlag(trace));
         }
@@ -224,14 +246,10 @@ pub fn verify<M: sealed::Mode>(program: &Program) -> Result<Checked<M>, Violatio
                 }));
             }
         }
-        if shortest.is_none_or(|s| work < s.work) {
-            shortest = Some(trace);
-        }
-        if longest.is_none_or(|s| work > s.work) {
-            longest = Some(trace);
+        if work < shortest.work {
+            shortest = trace;
         }
     }
-    let (shortest, longest) = (shortest.unwrap(), longest.unwrap());
     if M::FIXED && shortest.work != longest.work {
         return Err(Violation::VariableWork { shortest, longest });
     }
@@ -253,7 +271,8 @@ mod tests {
         // flag agrees, the original variable-work program stays inadmissible.
         let program: Program = "01 23 ?01 ?23 ?12".parse().unwrap();
         for input in representatives() {
-            let reference = program.execute(input, &mut Fuel::new(5)).unwrap();
+            let mut fuel = Fuel::new(5);
+            let reference = program.execute(input, || fuel.reserve(1)).unwrap();
             assert_eq!(program.execute_fixed(input), reference, "{input:?}");
         }
         assert!(matches!(
