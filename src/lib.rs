@@ -14,8 +14,10 @@
 
 pub mod evolution;
 pub mod farm;
+mod orders;
 mod plan;
 mod search;
+pub mod spread;
 pub mod tags;
 mod theory;
 

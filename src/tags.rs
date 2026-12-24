@@ -3,7 +3,7 @@
 
 use std::{marker::PhantomData, str::FromStr};
 
-use crate::{Fuel, OutOfFuel, Plan, Values, plan::parse_gate};
+use crate::{Fuel, OutOfFuel, Plan, Values, orders::weak_orders, plan::parse_gate};
 
 /// A tag cannot accidentally stand in for a weight in a caller's code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -290,17 +290,6 @@ impl From<Checked<MinSheepAny>> for Checked<MinWeight> {
     }
 }
 
-// Replace the smallest distinct weight by 0, the next by 1, and so on.
-// Every comparison (including equality) is preserved by this relabeling.
-fn weak_orders() -> impl Iterator<Item = Values> {
-    (0..256u16)
-        .map(|n| std::array::from_fn(|i| (n >> (2 * (3 - i))) & 3))
-        .filter(|ranks: &Values| {
-            let max = *ranks.iter().max().unwrap();
-            (0..=max).all(|r| ranks.contains(&r))
-        })
-}
-
 pub fn verify<C: Contract>(selector: &Selector) -> Result<Checked<C>, Violation> {
     // One representative per minimum set suffices by transitivity of equality.
     let mut groups = [None; 16];
@@ -340,19 +329,5 @@ mod tests {
         };
         assert!(case.weights.contains(&2));
         assert_ne!(case.weights[case.winner], 0);
-    }
-
-    #[test]
-    fn every_order_and_tie_has_exactly_one_representative() {
-        let orders: std::collections::BTreeSet<_> = weak_orders().collect();
-        assert_eq!(orders.len(), 75);
-        for n in 0..256u16 {
-            let weights: Values = std::array::from_fn(|i| (n >> (2 * i)) & 3);
-            let mut levels = weights.to_vec();
-            levels.sort();
-            levels.dedup();
-            let ranks = weights.map(|w| levels.binary_search(&w).unwrap() as u16);
-            assert!(orders.contains(&ranks));
-        }
     }
 }

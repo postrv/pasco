@@ -1,5 +1,8 @@
 //! A trusted host for a private weigh-in. The guest language has no I/O.
 
+use std::sync::Arc;
+
+use crate::spread::{Checked, Oblivious, at_least_ten};
 use crate::{Extrema4, Fuel, OutOfFuel, Values, Verified};
 
 #[derive(Clone, Copy)]
@@ -12,18 +15,46 @@ pub enum Disclosure {
 /// The owner attaches a disclosure rule when supplying the readings.
 pub struct WeighIn {
     kg: Values,
-    disclosure: Disclosure,
+    batch: Arc<Disclosure>,
 }
 
-/// No public fields, formatter or conversion back to the measurements.
+/// The verified range. Only the batch owner can inspect its endpoints.
 pub struct Finding {
     range: (u16, u16),
-    disclosure: Disclosure,
+    batch: Arc<Disclosure>,
+}
+
+/// A certified threshold result carrying the original disclosure rule.
+pub struct Review {
+    flag: bool,
+    batch: Arc<Disclosure>,
+}
+
+/// Read access to one batch. Allocation identity distinguishes even identical inputs.
+pub struct OwnerKey(Arc<Disclosure>);
+
+impl OwnerKey {
+    pub fn read(&self, finding: &Finding) -> Option<(u16, u16)> {
+        Arc::ptr_eq(&self.0, &finding.batch).then_some(finding.range)
+    }
+
+    pub fn read_review(&self, review: &Review) -> Option<bool> {
+        Arc::ptr_eq(&self.0, &review.batch).then_some(review.flag)
+    }
 }
 
 impl WeighIn {
     pub fn new(kg: Values, disclosure: Disclosure) -> Self {
-        Self { kg, disclosure }
+        Self {
+            kg,
+            batch: Arc::new(disclosure),
+        }
+    }
+
+    pub fn owned(kg: Values, disclosure: Disclosure) -> (Self, OwnerKey) {
+        let input = Self::new(kg, disclosure);
+        let key = OwnerKey(Arc::clone(&input.batch));
+        (input, key)
     }
 
     pub fn assess(
@@ -33,7 +64,26 @@ impl WeighIn {
     ) -> Result<Finding, OutOfFuel> {
         Ok(Finding {
             range: program.run(self.kg, fuel)?,
-            disclosure: self.disclosure,
+            batch: Arc::clone(&self.batch),
+        })
+    }
+
+    /// Even a releasable flag must keep private readings out of the fuel trace.
+    ///
+    /// ```compile_fail,E0308
+    /// use newlang::{Fuel, farm::WeighIn, spread::{Adaptive, Checked}};
+    /// fn adaptive(input: &WeighIn, program: &Checked<Adaptive>, fuel: &mut Fuel) {
+    ///     let _ = input.review(program, fuel);
+    /// }
+    /// ```
+    pub fn review(
+        &self,
+        program: &Checked<Oblivious>,
+        fuel: &mut Fuel,
+    ) -> Result<Review, OutOfFuel> {
+        Ok(Review {
+            flag: program.run(self.kg, fuel)?,
+            batch: Arc::clone(&self.batch),
         })
     }
 }
@@ -71,17 +121,26 @@ pub enum Denied {
 }
 
 impl Permit<'_> {
-    /// The only declassification point. Both true and false take one slot.
     pub fn post(self, finding: &Finding) -> Result<(), Denied> {
-        if matches!(finding.disclosure, Disclosure::Private) {
+        // Extrema4 guarantees lo <= hi.
+        let (lo, hi) = finding.range;
+        self.commit(*finding.batch, at_least_ten(lo, hi))
+    }
+
+    pub fn post_review(self, review: &Review) -> Result<(), Denied> {
+        self.commit(*review.batch, review.flag)
+    }
+
+    /// The only public release point. Both true and false take one slot.
+    fn commit(self, disclosure: Disclosure, flag: bool) -> Result<(), Denied> {
+        if matches!(disclosure, Disclosure::Private) {
             return Err(Denied::Private);
         }
         let board = self.0;
         if board.0.is_some() {
             return Err(Denied::AlreadyPosted);
         }
-        let (lo, hi) = finding.range;
-        board.0 = Some(hi - lo >= 10);
+        board.0 = Some(flag);
         Ok(())
     }
 }

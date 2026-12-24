@@ -1,10 +1,12 @@
-# What does a winning ear tag promise?
+# Contracts, upgrades and the cost of a private decision
 
-The current experiment asks whether a farm can replace the code that selects
+The first experiment asks whether a farm can replace the code that selects
 a sheep while preserving what the caller can learn and which animal it will
-act on. Run `cargo run --example tags` or read the [tests](tests/tags.rs).
+act on. The second asks what else the caller can learn from execution cost.
 
-## The result
+## What does a winning ear tag promise?
+
+Run `cargo run --example tags` or read the [tests](tests/tags.rs).
 
 Four public tags, in order, are 10, 20, 30 and 40. The two batches weigh
 `[55, 41, 41, 60]` and `[60, 41, 41, 55]` kg. Tags 20 and 30 tie for the
@@ -150,6 +152,76 @@ nothing. Migration skips transition rules but retains the contract, work
 ceiling and policies for future upgrades. All checks precede mutation.
 The service is in-process and uses exclusive Rust borrows for updates.
 
+## When is an early exit allowed?
+
+Run `cargo run --example fuel`. The [spread language](src/spread.rs) has
+one fixed purpose, deciding whether the maximum and minimum differ by at
+least 10 kg. A program contains up to eight instructions. Each costs one
+unit. `ij` orders two current wires, and `?ij` returns true immediately if
+their absolute gap reaches 10. Otherwise execution continues. At the end
+the host checks the gap between wires 0 and 3, just as it would for an
+extrema result. This final check is outside guest fuel accounting.
+
+The public workload has seven batches of type A and one of type B. The
+search ranks seven verified programs by total work on this workload.
+The winner is `?01 01 23 02 13`.
+
+| Input | Flag | Steps | Fuel left from 5 | With a budget of 1 |
+| --- | --- | ---: | ---: | --- |
+| A · `[50, 60, 55, 55]` | true | 1 | 4 | Success |
+| B · `[55, 55, 50, 60]` | true | 5 | 0 | Refused after the first step |
+
+The value contract holds in both cases. The remaining balance and even the
+fact of success distinguish the two batches. The 1.5-step mean is specific
+to this workload. Reverse the frequencies and the best probe changes to
+`?23`. If all four readings are equal the fixed four-step baseline wins.
+
+### Why 27,741 inputs suffice
+
+A rank vector alone discards the difference between gaps of 9 and 10.
+Sort the distinct weight values, shift the minimum to zero, and shorten
+each gap between consecutive distinct values to at most 10. Reconstruct
+the four readings in their original positions.
+
+Every positive gap remains positive, so all comparisons and ties survive.
+Any pairwise distance is a sum of consecutive gaps. If a gap was shortened
+in that sum, the sum still reaches 10. Otherwise the sum is unchanged.
+Every threshold test therefore gives the same answer. Since instructions
+only permute readings or stop, the entire path, result and work survive.
+
+There are 1, 14, 36 and 24 weak orders with one, two, three and four
+distinct levels respectively. A vector with k levels needs k−1 gaps in
+the range 1 through 10. This yields 1 + 14×10 + 36×100 + 24×1,000 = 27,741
+representatives. The proof must be revisited if the guest can compute
+with raw weights, use other thresholds, or inspect more than these tests.
+
+### Two cost policies
+
+The verifier checks every representative against the true minimum and
+maximum and records the cheapest and most expensive complete runs.
+
+- `Checked<Adaptive>` permits variable cost for public inputs. Each step
+  pays as it runs. An interrupted run spends its executed prefix.
+- `Checked<Oblivious>` requires equal minimum and maximum work. This checks
+  the two-run law `work(p, x) = work(p, y)` for all inputs. The caller's
+  fuel is reserved once before execution, with no refunds. A refusal spends
+  nothing. A final probe can be admissible because it changes no path length.
+
+The [farm](src/farm.rs) accepts only `Checked<Oblivious>` for sealed batches,
+including those marked `ReviewFlag`. The public execution API takes raw
+values. Native callers supplying those values remain responsible for their
+classification. Neither mode promises constant CPU time.
+
+### Who may read or publish?
+
+`WeighIn::owned` issues an opaque `OwnerKey` tied to one batch allocation.
+The key reads that batch's endpoints from a `Finding` or Boolean from a
+`Review`. Another batch with identical readings has a different key.
+`WeighIn::new` issues no read key. The host can still attempt to post an
+approved flag using a board permit. Both result types carry the original
+disclosure rule and use the same single slot. A key does not change the
+rule, and a permit does not grant raw read access.
+
 ## Trust boundary and open decisions
 
 - The parser, interpreter, tag normalization, rank reduction, contract
@@ -162,9 +234,6 @@ The service is in-process and uses exclusive Rust borrows for updates.
 - Agreement concerns returned tags when both runs succeed. It does not
   guarantee equal resource cost, admission under a particular budget or
   permission to publish. The tagged service has no noticeboard access.
-- The original farm example still has an opaque private finding and a
-  host-controlled board. An owner read capability and guest requests for
-  effects are separate design work. Before adding early exits, decide
-  whether remaining fuel and refusal are observable. Before changing the
-  search objective, revisit the optimality claim that depends on enumerating
-  by increasing comparison count.
+- Guest programs have no publication instructions. Owner keys and migration
+  permits are local Rust capabilities. No persistence, authenticated remote
+  principals, distributed updates or operating-system isolation are modeled.

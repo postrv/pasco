@@ -1,0 +1,206 @@
+//! A bounded early-exit language for the proposition "spread is at least 10 kg".
+//! The verifier checks both the returned bit and the number of executed steps.
+
+use std::{marker::PhantomData, str::FromStr};
+
+use crate::{Fuel, OutOfFuel, Values, orders::weak_orders, plan::parse_gate};
+
+const THRESHOLD: u16 = 10;
+
+pub(crate) fn at_least_ten(a: u16, b: u16) -> bool {
+    a.abs_diff(b) >= THRESHOLD
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Compare(usize, usize),
+    ReturnIfSpread(usize, usize),
+}
+
+/// `ij` orders the two current wires. `?ij` returns true immediately if
+/// their gap reaches 10 kg. Falling through tests the final outer wires.
+#[derive(Clone, Debug)]
+pub struct Program(Vec<Step>);
+
+impl FromStr for Program {
+    type Err = &'static str;
+
+    fn from_str(source: &str) -> Result<Self, Self::Err> {
+        if source.len() > 64 {
+            return Err("a spread program can contain at most 64 bytes");
+        }
+        let mut steps = Vec::new();
+        for token in source.split_ascii_whitespace() {
+            if steps.len() == 8 {
+                return Err("a spread program can contain at most eight steps");
+            }
+            steps.push(if let Some(pair) = token.strip_prefix('?') {
+                let (i, j) = parse_gate(pair)?;
+                Step::ReturnIfSpread(i, j)
+            } else {
+                let (i, j) = parse_gate(token)?;
+                Step::Compare(i, j)
+            });
+        }
+        Ok(Self(steps))
+    }
+}
+
+impl Program {
+    // Verification and both execution policies share this exact interpreter.
+    fn execute(&self, mut wires: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+        for &step in &self.0 {
+            fuel.reserve(1)?;
+            match step {
+                Step::Compare(i, j) => {
+                    if wires[i] > wires[j] {
+                        wires.swap(i, j);
+                    }
+                }
+                Step::ReturnIfSpread(i, j) => {
+                    if at_least_ten(wires[i], wires[j]) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        // As with Extrema4, the host's final predicate costs no guest fuel.
+        Ok(at_least_ten(wires[0], wires[3]))
+    }
+}
+
+mod sealed {
+    pub trait Mode {
+        const FIXED: bool;
+    }
+}
+
+/// May spend a different number of units on each public input.
+#[derive(Debug)]
+pub struct Adaptive;
+impl sealed::Mode for Adaptive {
+    const FIXED: bool = false;
+}
+
+/// Every input takes the same number of guest steps.
+#[derive(Debug)]
+pub struct Oblivious;
+impl sealed::Mode for Oblivious {
+    const FIXED: bool = true;
+}
+
+/// A synthetic execution, never taken from a private batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub input: Values,
+    pub work: usize,
+    pub result: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Violation {
+    WrongFlag(Trace),
+    VariableWork { shortest: Trace, longest: Trace },
+}
+
+#[derive(Debug)]
+pub struct Checked<M> {
+    program: Program,
+    min: usize,
+    max: usize,
+    mode: PhantomData<M>,
+}
+
+impl<M> Checked<M> {
+    pub fn min_work(&self) -> usize {
+        self.min
+    }
+
+    pub fn max_work(&self) -> usize {
+        self.max
+    }
+}
+
+impl Checked<Adaptive> {
+    /// Public inputs only. A refusal retains the cost of the prefix executed.
+    pub fn run(&self, public: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+        self.program.execute(public, fuel)
+    }
+}
+
+impl Checked<Oblivious> {
+    /// Admit or refuse the whole run independently of all four weights.
+    pub fn run(&self, input: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+        fuel.reserve(self.max)?;
+        self.program.execute(input, &mut Fuel::new(self.max))
+    }
+}
+
+// Translate the minimum to 0. Clip each positive adjacent gap to 10.
+// All order comparisons and every pairwise threshold decision are preserved.
+fn representatives() -> impl Iterator<Item = Values> {
+    weak_orders().flat_map(|ranks| {
+        let gaps = *ranks.iter().max().unwrap() as usize;
+        (0..THRESHOLD.pow(gaps as u32)).map(move |mut code| {
+            let mut levels = [0; 4];
+            for i in 1..=gaps {
+                levels[i] = levels[i - 1] + 1 + code % THRESHOLD;
+                code /= THRESHOLD;
+            }
+            ranks.map(|r| levels[r as usize])
+        })
+    })
+}
+
+/// Check the flag on all representative inputs. The additional two-run law
+/// for private data is equivalent to equality of minimum and maximum work.
+pub fn verify<M: sealed::Mode>(program: &Program) -> Result<Checked<M>, Violation> {
+    let mut shortest: Option<Trace> = None;
+    let mut longest: Option<Trace> = None;
+    for input in representatives() {
+        let mut fuel = Fuel::new(program.0.len());
+        let result = program
+            .execute(input, &mut fuel)
+            .expect("each step executes at most once");
+        let work = program.0.len() - fuel.remaining();
+        let trace = Trace {
+            input,
+            result,
+            work,
+        };
+        let lo = input.iter().min().unwrap();
+        let hi = input.iter().max().unwrap();
+        if result != (hi - lo >= THRESHOLD) {
+            return Err(Violation::WrongFlag(trace));
+        }
+        if shortest.is_none_or(|s| work < s.work) {
+            shortest = Some(trace);
+        }
+        if longest.is_none_or(|s| work > s.work) {
+            longest = Some(trace);
+        }
+    }
+    let (shortest, longest) = (shortest.unwrap(), longest.unwrap());
+    if M::FIXED && shortest.work != longest.work {
+        return Err(Violation::VariableWork { shortest, longest });
+    }
+    Ok(Checked {
+        program: program.clone(),
+        min: shortest.work,
+        max: longest.work,
+        mode: PhantomData,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gap_classes_are_distinct_and_cover_all_orderings() {
+        let cases: std::collections::BTreeSet<_> = representatives().collect();
+        assert_eq!(cases.len(), 1 + 14 * 10 + 36 * 100 + 24 * 1000);
+        assert!(cases.contains(&[0, 9, 10, 20]));
+        assert!(cases.contains(&[30, 20, 10, 0]));
+    }
+}

@@ -6,7 +6,7 @@ Is the difference at least 10 kg?
 
 **What could we let an optimizer replace overnight?** In this experiment it
 can replace the entire algorithm for finding the endpoints. It cannot change
-the meaning of an endpoint, the threshold, the recipient, the fuel balance or
+the meaning of an endpoint, the threshold, the recipient, the fuel allowance or
 the number of posts. Those decisions belong to different parts of the system.
 
 ## Try it
@@ -21,7 +21,8 @@ cargo run -- search 449
 cargo run -- search 450
 cargo run -- propose 01 23 02 13
 cargo run --example tags
-cargo test
+cargo test --all-targets
+cargo test --doc
 ```
 
 The most revealing comparison is the last two searches. With 449 candidate
@@ -68,6 +69,33 @@ first example compares two ways to reduce parallel depth. Only one keeps
 the winning tag. A separate owner permit can start a new epoch with a
 different tie policy. The census measures which initial policies leave
 room for a shallower implementation at the same work budget.
+
+## Can we stop as soon as the answer is known?
+
+```sh
+cargo run --example fuel
+```
+
+The [fuel experiment](examples/fuel.rs) searches six possible early exits
+plus a fixed four-step baseline. On its eight synthetic public batches the
+winner averages 1.5 steps, but its worst case rises from four to five. Two
+batches produce the same review flag and spend different amounts of fuel.
+With a single unit, only one finishes.
+
+The [spread checker](src/spread.rs) proves the flag and measures the
+shortest and longest paths over 27,741 representative inputs. The farm
+accepts only a program whose cost is independent of the readings. The
+[design notes](DESIGN.md#when-is-an-early-exit-allowed) explain why this
+reduction covers all four-weight inputs.
+
+```rust
+use newlang::{Fuel, farm::{Disclosure, WeighIn}, spread::{Oblivious, verify}};
+
+let fixed = verify::<Oblivious>(&"01 23 02 13".parse().unwrap()).unwrap();
+let (batch, owner) = WeighIn::owned([50, 60, 55, 55], Disclosure::Private);
+let review = batch.review(&fixed, &mut Fuel::new(4)).unwrap();
+assert_eq!(owner.read_review(&review), Some(true));
+```
 
 ## What a client depends on
 
@@ -138,10 +166,10 @@ guest language has no I/O, callbacks, clock or way to name a board.
 | Decision | Enforcement |
 | --- | --- |
 | May the proposal replace the incumbent? | `try_improve` checks the same contract and requires strictly lower cost. A failed proposal leaves the incumbent intact. |
-| Can this batch run? | `Fuel` reserves the entire known cost up front. A refusal leaves the balance untouched. Search has its own check limit. |
+| Can this private batch run? | `Fuel` reserves the entire known cost up front. A refusal leaves the balance untouched. Search has its own check limit. |
 | Where can a result go? | A `Permit<'_>` borrows a particular board exclusively. Posting consumes the permit. |
-| What can be revealed? | `WeighIn::assess` returns an opaque `Finding` carrying the owner's disclosure rule. A private finding stays private even with a permit. |
-| How much can happen? | Only the host computes the approved predicate. Both true and false fill the board's single slot. A new permit cannot overwrite it. |
+| Who can inspect a result? | `WeighIn::owned` issues a batch-specific `OwnerKey`. It reads the range from a `Finding` or the flag from a `Review`. The key cannot authorize a post. |
+| How much can happen? | Only the approved predicate may be posted for a batch marked `ReviewFlag`. Both true and false fill the board's single slot. A new permit cannot overwrite it. |
 
 Allowing the optimizer to choose *any* Boolean would let it reveal an
 arbitrary bit of a reading. Even the choice to post only sometimes can convey
