@@ -1,21 +1,39 @@
 //! A trusted host for a private weigh-in. The guest language has no I/O.
 
+use std::fmt;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::contract::{
+    Contract, ContractSpec, DeriveError, Effects, Observation, Projection, Value,
+};
 use crate::evolution::ProofService;
 use crate::proof::{
     MAX_WIDTH, ProofError, RunError, SelectionContract, reserved, spread::Checked as Certified,
 };
-use crate::spread::{Checked, Oblivious, THRESHOLD, at_least_ten};
+use crate::spread::{Checked, Oblivious, THRESHOLD, at_least_ten, sealed::Mode};
 use crate::tags::Flock;
 use crate::{Extrema4, Fuel, OutOfFuel, Verified};
 
 /// An opaque destination issued by a particular noticeboard.
 #[derive(Clone)]
 pub struct BoardId(Arc<()>);
+
+impl PartialEq for BoardId {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for BoardId {}
+
+impl fmt::Debug for BoardId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BoardId(<opaque>)")
+    }
+}
 
 #[derive(Clone)]
 pub enum Disclosure {
@@ -117,6 +135,70 @@ impl<const N: usize> PrivateFlock<N> {
     }
 }
 
+/// An owner-authorized contract bound to one sealed set of readings.
+/// Derivations retain the same batch and its shared release quota.
+pub struct PrivateContract<'a, const N: usize> {
+    input: &'a WeighIn<N>,
+    contract: Contract<N>,
+}
+
+impl<const N: usize> PrivateContract<'_, N> {
+    pub fn spec(&self) -> &ContractSpec {
+        self.contract.spec()
+    }
+
+    pub fn derive(
+        &self,
+        projection: Projection,
+        requested: ContractSpec,
+    ) -> Result<Self, DeriveError> {
+        Ok(Self {
+            input: self.input,
+            contract: self.contract.derive(projection, requested)?,
+        })
+    }
+
+    pub fn max_fuel(&self) -> usize {
+        self.contract.max_fuel()
+    }
+
+    pub fn install<const K: u16, M: Mode + 'static>(
+        &mut self,
+        program: Certified<N, K, M>,
+    ) -> Result<(), DeriveError> {
+        self.contract.install(program)
+    }
+
+    /// Only this batch's owner can open the returned value.
+    pub fn run(&self, fuel: &mut Fuel) -> Result<Selected<Value>, RunError> {
+        Ok(Selected {
+            value: self.contract.run(&self.input.kg, fuel)?,
+            batch: Arc::clone(&self.input.batch),
+        })
+    }
+
+    /// Only the farm's original ten-kilogram flag may reach a board permit.
+    /// Check both the derived policy and the owner's original grant first.
+    pub fn review(&self, fuel: &mut Fuel) -> Result<Review, DeriveError> {
+        let spec = self.spec();
+        if !matches!(spec.obs, Observation::SpreadFlag(THRESHOLD)) {
+            return Err(DeriveError::Projection);
+        }
+        if !matches!(
+            (&spec.effects, &self.input.batch.disclosure),
+            (Effects::ObliviousPost { board, quota: 1 }, Disclosure::ReviewFlag(target))
+                if board == target
+        ) {
+            return Err(DeriveError::Effect);
+        }
+        let Selected { value, batch } = self.run(fuel)?;
+        let Value::Flag(flag) = value else {
+            return Err(DeriveError::Projection);
+        };
+        Ok(Review { flag, batch })
+    }
+}
+
 impl<const N: usize> WeighIn<N> {
     pub fn try_new(kg: &[u16; N], disclosure: Disclosure) -> Result<Self, ProofError> {
         if !(1..=MAX_WIDTH).contains(&N) {
@@ -144,6 +226,28 @@ impl<const N: usize> WeighIn<N> {
     fn with_key(self) -> (Self, OwnerKey) {
         let key = OwnerKey(Arc::clone(&self.batch));
         (self, key)
+    }
+
+    /// Bind the root effects to this owner's actual disclosure grant.
+    pub fn extrema_contract(
+        &self,
+        owner: &OwnerKey,
+        work_limit: usize,
+    ) -> Result<PrivateContract<'_, N>, DeriveError> {
+        if !Arc::ptr_eq(&self.batch, &owner.0) {
+            return Err(DeriveError::WrongOwner);
+        }
+        let effects = match &self.batch.disclosure {
+            Disclosure::Private => Effects::NoEffect,
+            Disclosure::ReviewFlag(board) => Effects::ObliviousPost {
+                board: board.clone(),
+                quota: 1,
+            },
+        };
+        Ok(PrivateContract {
+            input: self,
+            contract: Contract::for_batch(effects, work_limit)?,
+        })
     }
 
     /// The farm fixes both the disclosure predicate and the cost policy.
@@ -217,16 +321,28 @@ impl WeighIn<4> {
 }
 
 /// One in-memory slot. Issuing a permit requires exclusive access to this board.
-#[derive(Default)]
 pub struct Noticeboard {
-    identity: Arc<()>,
+    identity: BoardId,
     posted: Option<bool>,
 }
 
+impl Default for Noticeboard {
+    fn default() -> Self {
+        Self {
+            identity: BoardId(Arc::new(())),
+            posted: None,
+        }
+    }
+}
+
 impl Noticeboard {
+    pub fn id(&self) -> BoardId {
+        self.identity.clone()
+    }
+
     /// Let an owner name this destination when creating a batch.
     pub fn disclosure(&self) -> Disclosure {
-        Disclosure::ReviewFlag(BoardId(Arc::clone(&self.identity)))
+        Disclosure::ReviewFlag(self.id())
     }
 
     pub fn permit(&mut self) -> Permit<'_> {
@@ -275,7 +391,7 @@ impl Permit<'_> {
             return Err(Denied::Private);
         };
         let board = self.0;
-        if !Arc::ptr_eq(&board.identity, &destination.0) {
+        if &board.identity != destination {
             return Err(Denied::WrongBoard);
         }
         // A full board must not consume a new batch's release.
@@ -292,5 +408,20 @@ impl Permit<'_> {
             .map_err(|_| Denied::AlreadyReleased)?;
         board.posted = Some(flag);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_ids_preserve_identity_without_printing_it() {
+        let board = Noticeboard::default();
+        let id = board.id();
+        assert_eq!(id, board.id());
+        let other = Noticeboard::default().id();
+        assert_ne!(id, other);
+        assert_eq!(format!("{id:?}"), format!("{other:?}"));
     }
 }

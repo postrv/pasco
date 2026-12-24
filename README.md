@@ -23,6 +23,7 @@ cargo run -- propose 01 23 02 13
 cargo run --example tags
 cargo run --example proofs
 cargo run --example lemmas
+cargo run --example contracts
 cargo test --all-targets
 cargo test --doc
 ```
@@ -192,6 +193,55 @@ The example also verifies `01 23 ?01 ?23 ?12`. On `[10, 5, 5, 0]` the
 outer wires finish at 5 and 5. The last probe sees 10 and 0. Tracking
 [which pairs could hold the two extremes](DESIGN.md#covering-extreme-pairs)
 proves this program correct even when the final comparison misses the gap.
+
+## Can an agent derive a new client contract?
+
+```sh
+cargo run --example contracts
+```
+
+The [16-sheep demonstration](examples/contracts.rs) starts with an owner
+who can see both endpoints. The farm allows one 10 kg review flag on
+the yard's board. From the endpoints an agent derives two clients. One
+returns the minimum to the owner. The other answers the yard's question.
+
+The [derivation checker](src/contract.rs) follows the meaning of each
+result. A 10 kg flag can be inverted to answer “within 10 kg?” It cannot
+tell whether a gap reaches 100 kg. The checker also rejects a switch
+to variable work, a different board or a true-only posting rule.
+
+The first flag implementation computes both endpoints and applies the
+threshold. A direct verified network then reduces worst-case execution
+fuel from **46 to 38**. The same batch, destination and single release
+allowance apply before and after replacement.
+
+```rust
+use newlang::contract::{ContractSpec, Effects, Observation, Projection, Value};
+use newlang::farm::{Noticeboard, WeighIn};
+use newlang::Fuel;
+
+let mut yard = Noticeboard::default();
+let (batch, owner) = WeighIn::owned([48, 51, 56, 58], yard.disclosure());
+let endpoints = batch.extrema_contract(&owner, 10).unwrap();
+let minimum = endpoints.derive(Projection::Min, ContractSpec {
+    obs: Observation::MinWeight,
+    effects: Effects::NoEffect,
+    ..endpoints.spec().clone()
+}).unwrap();
+let result = minimum.run(&mut Fuel::new(10)).unwrap();
+assert_eq!(owner.read_selection(&result), Some(Value::Weight(48)));
+
+let flag = endpoints.derive(Projection::Threshold(10), ContractSpec {
+    obs: Observation::SpreadFlag(10),
+    ..endpoints.spec().clone()
+}).unwrap();
+let review = flag.review(&mut Fuel::new(10)).unwrap();
+yard.permit().post_review(&review).unwrap();
+assert_eq!(yard.posted(), Some(true));
+```
+
+The [design notes](DESIGN.md#deriving-a-client-contract) explain why the
+checker requires a single authorized parent for joint observations.
 
 ## What a client depends on
 

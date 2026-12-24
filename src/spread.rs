@@ -100,7 +100,7 @@ impl Program {
 }
 
 pub(crate) mod sealed {
-    pub trait Mode {
+    pub trait Mode: Send + Sync {
         const FIXED: bool;
     }
 }

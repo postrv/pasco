@@ -4,7 +4,8 @@ The first experiment asks whether a farm can replace the code that selects
 a sheep while preserving what the caller can learn and which animal it will
 act on. The second asks what else the caller can learn from execution cost.
 The third asks how an agent can justify a change when exhaustive checking
-becomes impractical.
+becomes impractical. The final experiment asks which new observations
+an agent may derive from an existing grant.
 
 ## What does a winning ear tag promise?
 
@@ -534,6 +535,100 @@ mode admission for 22 programs over all 27,741 representatives each.
 length zero through four against a direct interpreter at K = 2.
 These tests can falsify a rule or catch an interpreter mismatch. The
 inductive arguments above justify using the rules at other widths.
+
+## Deriving a client contract
+
+Run `cargo run --example contracts`. An owner authorizes an endpoint
+contract for one private batch of 16 sheep. Its two outputs are the
+minimum and maximum. A separate grant allows a single 10 kg review flag
+to reach the yard. These permissions have different audiences.
+
+The [contract module](src/contract.rs) holds four pieces of policy in
+`ContractSpec`. Width is a const generic. In this closed language the
+observation also names the functional specification, including its units
+and parameters. For example, `SpreadFlag(10)` means exactly that the
+maximum minus the minimum is at least 10. Two results having the Rust
+type `bool` says nothing about which question each one answers.
+
+| Field | Check at derivation |
+| --- | --- |
+| `obs` | The projection must compute exactly the requested observation from the parent. |
+| `cost_mode` | An oblivious parent requires an oblivious child. An adaptive parent may admit either mode if the inherited program qualifies. |
+| `work_limit` | The ceiling can only decrease or stay fixed. It must still cover the actual worst-case fuel of the inherited program. |
+| `effects` | A child may discard posting rights. Keeping them requires the same board and one shared release, with identical posting behavior for true and false. |
+
+A spec alone is an inert description. The free `derive` function checks
+that two descriptions are compatible. `Contract::derive` additionally
+checks the current executable and builds a child. The private constructor
+`WeighIn::extrema_contract` verifies the owner key and binds the root
+to the original batch. A public root accepts raw values and starts with
+no posting authority.
+
+### Factorization by construction
+
+For any input x, a child must return `f(parent(x))`. The only permitted
+functions are [closed projections](src/contract/projection.rs) with
+fixed input and output meanings. Each step receives the previous value.
+There is no way for a projection to inspect the original readings.
+
+| Parent | Projection | Result |
+| --- | --- | --- |
+| Extrema | Min, Max or Diff | Minimum weight, maximum weight or difference |
+| Extrema or difference | Threshold(K) | Gap ≥ K |
+| Extrema or difference | Bucket(w) | Integer quotient of gap by positive w |
+| Extrema or difference | And with bounds a and b | a ≤ gap < b, with a < b |
+| SpreadFlag(K) or WithinRange(K) | Not | The complementary predicate at the same K |
+| Extrema | Pair of two scalar projections | A joint value from the same authorized endpoints |
+| Pair | First or Second | The named component, preserving its meaning |
+
+Two gaps of 10 and 100 both produce true at threshold 10. Only one
+produces true at threshold 100. A function receiving the first bit
+cannot recover the second. The owner may derive both flags separately
+from the endpoints. Only the original 10 kg predicate can retain a
+board grant. Removing the effect is irreversible along a derivation.
+
+Combining two independent permissions could reveal more than either
+authorized view. This version accepts a pair only within a single
+endpoint grant. It provides no operation to join separate parent
+handles, infer joint consent or add their quotas. Likewise the
+tag-only result of the earlier selection language contains no weight.
+
+### Enforcement and replacement
+
+A derived contract shares its parent's immutable executor and appends
+a projection to a fixed array. At most eight nonidentity steps are
+permitted. These bounded observations are host work like the final
+endpoint test in a spread program. They cannot change the guest fuel
+trace. A narrower budget or stricter cost mode is accepted only when
+the inherited program already meets it.
+
+The owner-authorized scan charges N input visits and two comparisons
+per additional reading. A direct certified spread network may replace
+the entire scan and projection chain on a flag child. Installation
+checks width through the Rust type, K through the observation, and
+mode and worst-case fuel through the verified implementation. The
+replacement must strictly reduce worst-case fuel. Failed proposals
+leave the child unchanged. Existing siblings keep their own executor.
+
+| Implementation for 16 sheep | Input units | Comparisons | Total execution fuel |
+| --- | ---: | ---: | ---: |
+| Scan endpoints, then apply the threshold | 16 | 30 | 46 |
+| Pair the inputs, reduce eight lows and eight highs, test the final gap | 16 | 22 | 38 |
+
+A private result stays sealed to its owner. `PrivateContract::review`
+checks the approved predicate, destination and quota before running,
+then attaches the same batch state used by legacy findings and reviews.
+The original board permit still controls the actual post. A child
+cannot request a conditional post. An authorized host can still elect
+to withhold a result, so host scheduling and delivery are trusted.
+
+Tests compare direct and factored projections over every `u16` gap,
+and the scan and fused four-wire network over all 27,741 gap classes.
+The [private tests](tests/private_contract.rs) exercise both flag values
+and share a single release across siblings, replacements and old APIs.
+This module models local derivation and checked installation. Its
+contract handles do not use the tagged selection service's revision
+ledger or accept arbitrary user-defined theories.
 
 ## Trust boundary and open decisions
 

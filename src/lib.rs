@@ -22,6 +22,7 @@
     )
 )]
 
+pub mod contract;
 pub mod evolution;
 pub mod farm;
 mod memory;
