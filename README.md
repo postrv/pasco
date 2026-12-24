@@ -301,11 +301,18 @@ the 8 KiB proof ceiling without bloating hot ledger memory.
 
 ## Can a live graph change without changing its clients?
 
-The [Milestone 7 proposal](docs/milestone-7.md) starts with a farm that
+[Milestone 7](docs/milestone-7.md) starts with a farm that
 needs four private results and one public flag. Computing the flag alone
 costs 38 fuel. The owner still needs the endpoints, so adding that faster
 flag to the shared scan would cost 84 fuel. A different rewrite can shorten
 the dependency chain while keeping all five results within 46 fuel.
+
+Deploy a checked graph with [GraphService::deploy](src/evolution/graph.rs)
+or use [PrivateGraph::deploy](src/farm/service.rs) for a sealed batch.
+The host can share `plan()` and `head()` with a proposer. It supplies a
+separate verification budget when delegating `auto_upgrade`. The proposer
+can submit a replacement, while the host keeps control of migration,
+rollback and posting.
 
 [farm.pasco](examples/farm.pasco) sketches the proposed source language.
 The current CLI accepts comparison plans. To run the existing Rust graph

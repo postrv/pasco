@@ -1,0 +1,484 @@
+//! PGR1 construction proofs. All multibyte integers are little endian.
+//! The host supplies the frozen output slots and separately verifies every
+//! embedded spread frame under its selected mode.
+
+use super::{MAX_NODES, MAX_OUTPUTS};
+use crate::contract::{Projection, Scalar};
+use crate::digest::Digest;
+use crate::proof::wire::{HEADER as FLAG_HEADER, SPREAD_STEP_BYTES};
+use crate::proof::{MAX_STEPS, MAX_WIDTH, ProofError, VerifyFuel, reserved};
+use ProofError::{InvalidFrame, TooLarge};
+
+pub use crate::proof::wire::MAX_FRAME;
+
+const MAGIC: &[u8; 4] = b"PGR1";
+const HEADER: usize = 52;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphHead {
+    pub revision: u64,
+    pub digest: Digest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphPlan {
+    pub nodes: Vec<GraphNode>,
+    pub outputs: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphNode {
+    Scan,
+    Project {
+        parent: usize,
+        projection: Projection,
+    },
+    Flag {
+        frame: Vec<u8>,
+    },
+}
+
+fn limits(width: usize, nodes: usize, outputs: usize) -> Result<(), ProofError> {
+    if !(1..=MAX_WIDTH).contains(&width) {
+        return Err(ProofError::InvalidWidth);
+    }
+    if nodes > MAX_NODES || outputs > MAX_OUTPUTS {
+        return Err(TooLarge);
+    }
+    Ok(())
+}
+
+// An NLG1 spread frame has a 21-byte header and exactly nine bytes per
+// instruction and claim. The nested verifier checks its contents separately.
+fn flag_size(len: usize) -> Result<(), ProofError> {
+    let payload = len.checked_sub(FLAG_HEADER).ok_or(InvalidFrame)?;
+    if payload > SPREAD_STEP_BYTES * MAX_STEPS {
+        return Err(TooLarge);
+    }
+    if !payload.is_multiple_of(SPREAD_STEP_BYTES) {
+        return Err(InvalidFrame);
+    }
+    Ok(())
+}
+
+fn index(value: usize, bound: usize) -> Result<u8, ProofError> {
+    if value >= bound {
+        return Err(InvalidFrame);
+    }
+    u8::try_from(value).map_err(|_| InvalidFrame)
+}
+
+fn scalar_tag(scalar: Scalar) -> u8 {
+    match scalar {
+        Scalar::Min => 0,
+        Scalar::Max => 1,
+        Scalar::Diff => 2,
+    }
+}
+
+fn check_literal(projection: Projection) -> Result<(), ProofError> {
+    match projection {
+        Projection::Bucket(0) => Err(InvalidFrame),
+        Projection::And { at_least, below } if at_least >= below => Err(InvalidFrame),
+        _ => Ok(()),
+    }
+}
+
+impl GraphPlan {
+    // Use the same encoding for sizing and writing. A frame fits in one
+    // fallibly reserved buffer, even with multiple embedded networks.
+    fn body(&self, mut emit: impl FnMut(&[u8])) -> Result<(), ProofError> {
+        use Projection::*;
+        for (i, node) in self.nodes.iter().enumerate() {
+            match node {
+                GraphNode::Scan => emit(&[0]),
+                GraphNode::Project { parent, projection } => {
+                    emit(&[1, index(*parent, i)?]);
+                    check_literal(*projection)?;
+                    match *projection {
+                        Identity => emit(&[0]),
+                        Min => emit(&[1]),
+                        Max => emit(&[2]),
+                        Diff => emit(&[3]),
+                        Threshold(k) => {
+                            emit(&[4]);
+                            emit(&k.to_le_bytes());
+                        }
+                        Bucket(width) => {
+                            emit(&[5]);
+                            emit(&width.to_le_bytes());
+                        }
+                        Not => emit(&[6]),
+                        And { at_least, below } => {
+                            emit(&[7]);
+                            emit(&at_least.to_le_bytes());
+                            emit(&below.to_le_bytes());
+                        }
+                        Pair(a, b) => emit(&[8, scalar_tag(a), scalar_tag(b)]),
+                        First => emit(&[9]),
+                        Second => emit(&[10]),
+                    }
+                }
+                GraphNode::Flag { frame } => {
+                    flag_size(frame.len())?;
+                    emit(&[2]);
+                    emit(
+                        &u32::try_from(frame.len())
+                            .map_err(|_| TooLarge)?
+                            .to_le_bytes(),
+                    );
+                    emit(frame);
+                }
+            }
+        }
+        for &output in &self.outputs {
+            emit(&[index(output, self.nodes.len())?]);
+        }
+        Ok(())
+    }
+
+    pub fn encode<const N: usize>(&self, head: GraphHead) -> Result<Vec<u8>, ProofError> {
+        limits(N, self.nodes.len(), self.outputs.len())?;
+        let mut length = Some(HEADER);
+        self.body(|part| length = length.and_then(|n| n.checked_add(part.len())))?;
+        let length = length.ok_or(ProofError::SizeOverflow)?;
+        if length > MAX_FRAME {
+            return Err(TooLarge);
+        }
+        let mut bytes = reserved(length)?;
+        bytes.extend(MAGIC);
+        bytes.extend((N as u16).to_le_bytes());
+        bytes.extend(head.revision.to_le_bytes());
+        bytes.extend(head.digest.as_bytes());
+        bytes.push(self.nodes.len() as u8);
+        bytes.push(self.outputs.len() as u8);
+        bytes.extend(((length - HEADER) as u32).to_le_bytes());
+        self.body(|part| bytes.extend_from_slice(part))?;
+        Ok(bytes)
+    }
+}
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], ProofError> {
+    let (field, rest) = bytes.split_first_chunk().ok_or(InvalidFrame)?;
+    *bytes = rest;
+    Ok(*field)
+}
+
+fn byte(bytes: &mut &[u8]) -> Result<u8, ProofError> {
+    let [n] = take(bytes)?;
+    Ok(n)
+}
+
+fn length(bytes: &mut &[u8]) -> Result<usize, ProofError> {
+    usize::try_from(u32::from_le_bytes(take(bytes)?)).map_err(|_| TooLarge)
+}
+
+fn scalar(bytes: &mut &[u8]) -> Result<Scalar, ProofError> {
+    match byte(bytes)? {
+        0 => Ok(Scalar::Min),
+        1 => Ok(Scalar::Max),
+        2 => Ok(Scalar::Diff),
+        _ => Err(InvalidFrame),
+    }
+}
+
+fn projection(bytes: &mut &[u8]) -> Result<Projection, ProofError> {
+    use Projection::*;
+    let op = match byte(bytes)? {
+        0 => Identity,
+        1 => Min,
+        2 => Max,
+        3 => Diff,
+        4 => Threshold(u16::from_le_bytes(take(bytes)?)),
+        5 => Bucket(u16::from_le_bytes(take(bytes)?)),
+        6 => Not,
+        7 => And {
+            at_least: u16::from_le_bytes(take(bytes)?),
+            below: u16::from_le_bytes(take(bytes)?),
+        },
+        8 => Pair(scalar(bytes)?, scalar(bytes)?),
+        9 => First,
+        10 => Second,
+        _ => return Err(InvalidFrame),
+    };
+    check_literal(op)?;
+    Ok(op)
+}
+
+// Preflight the complete body without allocating. A second pass fills the
+// exact-sized buffers only after the node and output charges are funded.
+fn parse_body(
+    mut bytes: &[u8],
+    nodes: usize,
+    outputs: usize,
+    mut plan: Option<&mut GraphPlan>,
+) -> Result<(), ProofError> {
+    for i in 0..nodes {
+        let node = match byte(&mut bytes)? {
+            0 => GraphNode::Scan,
+            1 => {
+                let parent = usize::from(byte(&mut bytes)?);
+                index(parent, i)?;
+                GraphNode::Project {
+                    parent,
+                    projection: projection(&mut bytes)?,
+                }
+            }
+            2 => {
+                let len = length(&mut bytes)?;
+                flag_size(len)?;
+                let (nested, rest) = bytes.split_at_checked(len).ok_or(InvalidFrame)?;
+                bytes = rest;
+                if plan.is_none() {
+                    continue;
+                }
+                let mut frame = reserved(len)?;
+                frame.extend_from_slice(nested);
+                GraphNode::Flag { frame }
+            }
+            _ => return Err(InvalidFrame),
+        };
+        if let Some(target) = &mut plan {
+            target.nodes.push(node);
+        }
+    }
+    if bytes.len() != outputs {
+        return Err(InvalidFrame);
+    }
+    for &slot in bytes {
+        let id = usize::from(slot);
+        index(id, nodes)?;
+        if let Some(target) = &mut plan {
+            target.outputs.push(id);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn decode<const N: usize>(
+    mut frame: &[u8],
+    head: GraphHead,
+    outputs: usize,
+    max_bytes: usize,
+    fuel: &mut VerifyFuel,
+) -> Result<GraphPlan, ProofError> {
+    fuel.reserve(&[1])?;
+    if frame.len() > max_bytes.min(MAX_FRAME) {
+        return Err(TooLarge);
+    }
+    fuel.reserve(&[HEADER.min(frame.len())])?;
+    if &take::<4>(&mut frame)? != MAGIC {
+        return Err(InvalidFrame);
+    }
+    let width = usize::from(u16::from_le_bytes(take(&mut frame)?));
+    let revision = u64::from_le_bytes(take(&mut frame)?);
+    let digest = take::<32>(&mut frame)?;
+    let nodes = usize::from(byte(&mut frame)?);
+    let slots = usize::from(byte(&mut frame)?);
+    let body_bytes = length(&mut frame)?;
+    limits(width, nodes, slots)?;
+    if width != N || slots != outputs {
+        return Err(ProofError::WrongContract);
+    }
+    if revision != head.revision || &digest != head.digest.as_bytes() {
+        return Err(ProofError::StaleRevision);
+    }
+    if body_bytes != frame.len() {
+        return Err(InvalidFrame);
+    }
+
+    fuel.reserve(&[body_bytes])?;
+    parse_body(frame, nodes, slots, None)?;
+    fuel.reserve(&[nodes, slots])?;
+    let mut plan = GraphPlan {
+        nodes: reserved(nodes)?,
+        outputs: reserved(slots)?,
+    };
+    parse_body(frame, nodes, slots, Some(&mut plan))?;
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proof::{
+        spread::{Claim, Step},
+        wire::encode_spread,
+    };
+    use GraphNode::{Flag, Project, Scan};
+    use Projection::*;
+
+    const HEAD: GraphHead = GraphHead {
+        revision: 0x0807_0605_0403_0201,
+        digest: Digest::ZERO,
+    };
+
+    fn example() -> GraphPlan {
+        let mut nodes = vec![Scan];
+        nodes.extend(
+            [
+                Diff,
+                Min,
+                Max,
+                And {
+                    at_least: 10,
+                    below: 20,
+                },
+                Threshold(10),
+            ]
+            .map(|projection| Project {
+                parent: 0,
+                projection,
+            }),
+        );
+        GraphPlan {
+            nodes,
+            outputs: vec![2, 3, 1, 4, 5],
+        }
+    }
+
+    #[test]
+    fn six_node_fixture_spends_exactly_91_units() {
+        let plan = example();
+        let bytes = plan.encode::<16>(HEAD).unwrap();
+        let mut golden = b"PGR1\x10\x00\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
+        golden.extend([0; 32]);
+        golden.extend([6, 5, 27, 0, 0, 0]);
+        golden.extend([
+            0, 1, 0, 3, 1, 0, 1, 1, 0, 2, 1, 0, 7, 10, 0, 20, 0, 1, 0, 4, 10, 0, 2, 3, 1, 4, 5,
+        ]);
+        assert_eq!(bytes, golden);
+        let mut short = VerifyFuel::new(90);
+        assert_eq!(
+            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut short),
+            Err(ProofError::Exhausted)
+        );
+        assert_eq!(short.remaining(), 10);
+        let mut exact = VerifyFuel::new(91);
+        assert_eq!(
+            decode::<16>(&bytes, HEAD, 5, bytes.len(), &mut exact),
+            Ok(plan)
+        );
+        assert_eq!(exact.remaining(), 0);
+    }
+
+    #[test]
+    fn projection_and_scalar_tags_have_stable_bytes() {
+        let mut nodes = vec![Scan];
+        nodes.extend(
+            [
+                (0, Identity),
+                (0, Bucket(258)),
+                (0, Threshold(513)),
+                (3, Not),
+                (0, Pair(Scalar::Min, Scalar::Diff)),
+                (5, First),
+                (5, Second),
+                (0, Pair(Scalar::Max, Scalar::Min)),
+            ]
+            .map(|(parent, projection)| Project { parent, projection }),
+        );
+        let plan = GraphPlan {
+            nodes,
+            outputs: vec![5, 5],
+        };
+        let bytes = plan.encode::<4>(HEAD).unwrap();
+        assert_eq!(
+            &bytes[HEADER..],
+            &[
+                0, 1, 0, 0, 1, 0, 5, 2, 1, 1, 0, 4, 1, 2, 1, 3, 6, 1, 0, 8, 0, 2, 1, 5, 9, 1, 5,
+                10, 1, 0, 8, 1, 0, 5, 5,
+            ]
+        );
+        assert_eq!(
+            decode::<4>(&bytes, HEAD, 2, MAX_FRAME, &mut VerifyFuel::new(200)),
+            Ok(plan)
+        );
+    }
+
+    #[test]
+    fn limits_and_head_mismatches_stop_before_the_body() {
+        let bytes = example().encode::<16>(HEAD).unwrap();
+        let mut fuel = VerifyFuel::new(1);
+        assert_eq!(
+            decode::<16>(&bytes, HEAD, 5, bytes.len() - 1, &mut fuel),
+            Err(TooLarge)
+        );
+        assert_eq!(fuel.remaining(), 0);
+        for (offset, error) in [
+            (0, InvalidFrame),
+            (4, ProofError::WrongContract),
+            (6, ProofError::StaleRevision),
+            (14, ProofError::StaleRevision),
+            (46, TooLarge),
+            (47, ProofError::WrongContract),
+            (48, InvalidFrame),
+        ] {
+            let mut bad = bytes.clone();
+            bad[offset] ^= if offset == 46 { 64 } else { 1 };
+            let mut fuel = VerifyFuel::new(53);
+            assert_eq!(
+                decode::<16>(&bad, HEAD, 5, MAX_FRAME, &mut fuel),
+                Err(error)
+            );
+            assert_eq!(fuel.remaining(), 0);
+        }
+        for end in 0..HEADER {
+            let mut fuel = VerifyFuel::new(1 + end);
+            assert_eq!(
+                decode::<16>(&bytes[..end], HEAD, 5, MAX_FRAME, &mut fuel),
+                Err(InvalidFrame)
+            );
+            assert_eq!(fuel.remaining(), 0);
+        }
+    }
+
+    #[test]
+    fn invalid_body_never_charges_graph_construction() {
+        let bytes = example().encode::<16>(HEAD).unwrap();
+        for (offset, value) in [(0, 3), (2, 1), (3, 11), (14, 25), (26, 6)] {
+            let mut bad = bytes.clone();
+            bad[HEADER + offset] = value;
+            let mut fuel = VerifyFuel::new(1 + bad.len());
+            assert_eq!(
+                decode::<16>(&bad, HEAD, 5, MAX_FRAME, &mut fuel),
+                Err(InvalidFrame)
+            );
+            assert_eq!(fuel.remaining(), 0);
+        }
+        let mut trailing = bytes;
+        trailing.push(0);
+        trailing[48] += 1;
+        assert_eq!(
+            decode::<16>(&trailing, HEAD, 5, MAX_FRAME, &mut VerifyFuel::new(100)),
+            Err(InvalidFrame)
+        );
+    }
+
+    #[test]
+    fn flag_framing_checks_the_network_size_before_copying() {
+        let frame =
+            encode_spread::<2, 10>(&[Step::Compare(0, 1)], &[Claim { min: 2, max: 2 }]).unwrap();
+        let plan = GraphPlan {
+            nodes: vec![Flag { frame }],
+            outputs: vec![0],
+        };
+        let mut bytes = plan.encode::<2>(HEAD).unwrap();
+        assert_eq!(&bytes[HEADER..HEADER + 5], &[2, 30, 0, 0, 0]);
+        let mut fuel = VerifyFuel::new(1 + bytes.len() + 2);
+        assert_eq!(decode::<2>(&bytes, HEAD, 1, MAX_FRAME, &mut fuel), Ok(plan));
+        assert_eq!(fuel.remaining(), 0);
+        for (len, error) in [
+            (20u32, InvalidFrame),
+            (29, InvalidFrame),
+            (39, InvalidFrame),
+            (u32::MAX, TooLarge),
+        ] {
+            bytes[HEADER + 1..HEADER + 5].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(
+                decode::<2>(&bytes, HEAD, 1, MAX_FRAME, &mut VerifyFuel::new(100)),
+                Err(error)
+            );
+        }
+    }
+}

@@ -2,9 +2,15 @@
 //! implementation. Only the first two apply to a new epoch's initial program.
 
 mod certified;
+mod graph;
+mod ledger;
 pub use certified::{
     Action, COMPACT_RECORD_BYTES, Declined, MAX_LEMMAS, MAX_RECORDS, ProofAutoUpgrade, ProofLimits,
     ProofMigrationPermit, ProofService, Record, RefusedProposal, RollbackHandle,
+};
+pub use graph::{
+    GraphAutoUpgrade, GraphMigrationPermit, GraphPolicy, GraphRollbackHandle, GraphService,
+    GraphSlot, ServiceValues,
 };
 
 use crate::tags::{Checked, Contract, Flock, Selector, Violation, verify};
@@ -121,6 +127,8 @@ impl<C: Contract> Evolution<C> for MaxWorkGrowth {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejected {
+    Graph(crate::graph::GraphError),
+    AttemptsExhausted,
     Invalid(Violation),
     Proof(crate::proof::ProofError),
     WorkLimit { needed: usize, limit: usize },

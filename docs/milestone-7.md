@@ -1,10 +1,12 @@
 # Milestone 7 — Proof-carrying graph rewrites
 
-**Design proposal.** The Rust [graph builder](../src/graph.rs) and
-[proof service](../src/evolution/certified.rs) exist today. This document
-proposes a shared deployment mechanism and a checker for whole graphs.
-[The source example](../examples/farm.pasco) is a design fixture for the
-next milestone. There is no `.pasco` parser yet.
+**7A is implemented.** The [graph service](../src/evolution/graph.rs)
+accepts [PGR1 frames](../src/graph/wire.rs), checks the [output contract](../src/graph/admission.rs)
+and shares its [ledger](../src/evolution/ledger.rs) with the selection
+service. [The private wrapper](../src/farm/service.rs) keeps the batch and
+board on the host. The endpoint network in 7B remains proposed.
+[The source example](../examples/farm.pasco) is a design fixture for
+the next milestone. There is no `.pasco` parser yet.
 
 ## The decision an optimizer has to make
 

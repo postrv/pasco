@@ -1,5 +1,8 @@
 //! A trusted host for a private weigh-in. The guest language has no I/O.
 
+mod service;
+pub use service::{PrivateGraphService, PrivateServiceRun};
+
 use std::fmt;
 use std::sync::{
     Arc,
@@ -310,11 +313,7 @@ impl<const N: usize> PrivateGraph<'_, N> {
     /// Expose the authorized 10 kg flag to the batch's approved noticeboard.
     /// Mechanically checks board identity, predicate exactness, cumulative
     /// domain disclosure and the single-post linear quota before admission.
-    pub fn bind_board(
-        &mut self,
-        node: NodeId,
-        board: &BoardId,
-    ) -> Result<ReviewSlot, GraphError> {
+    pub fn bind_board(&mut self, node: NodeId, board: &BoardId) -> Result<ReviewSlot, GraphError> {
         let Disclosure::ReviewFlag(target) = &self.input.batch.disclosure else {
             return Err(GraphError::WrongBoard);
         };

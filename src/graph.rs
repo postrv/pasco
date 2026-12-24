@@ -9,12 +9,19 @@
 //! 3. **Graph-wide cost-mode join**: an oblivious grant forbids any adaptive
 //!    node anywhere in the graph.
 
+mod admission;
+pub mod wire;
+
 use std::fmt;
 use std::sync::Arc;
 
 use crate::Fuel;
-use crate::contract::{CostMode, Observation, Projection, Scalar, Value, extrema_fuel, run_extrema};
+use crate::contract::{
+    CostMode, Observation, Projection, Scalar, Value, extrema_fuel, run_extrema,
+};
+use crate::evolution::Cost;
 use crate::memory::Arena;
+use crate::proof::spread::Dynamic;
 use crate::proof::{MAX_WIDTH, RunError, reserved, spread::Checked};
 use crate::spread::sealed::Mode;
 
@@ -164,13 +171,25 @@ pub enum GraphError {
     InvalidProjection,
     WrongOwner,
     WrongBoard,
-    FuelExceeded { needed: usize, limit: usize },
+    GrantChanged,
+    OutputMismatch {
+        slot: usize,
+        expected: Observation,
+        proposed: Observation,
+    },
+    FuelExceeded {
+        needed: usize,
+        limit: usize,
+    },
     CostMode,
     DisclosureExceeded {
         combined: InfoClass,
         allowed: InfoClass,
     },
-    QuotaExceeded { used: usize, limit: usize },
+    QuotaExceeded {
+        used: usize,
+        limit: usize,
+    },
     AllocationFailed,
     Execution(RunError),
 }
@@ -181,82 +200,54 @@ impl From<RunError> for GraphError {
     }
 }
 
-trait ComputeKernel<const N: usize>: Send + Sync {
-    fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<Value, RunError>;
-    fn run_in(
-        &self,
-        input: &[u16; N],
-        arena: &mut Arena,
-        fuel: &mut Fuel,
-    ) -> Result<Value, RunError>;
-    fn obs(&self) -> Observation;
-    fn max_fuel(&self) -> usize;
-    fn mode(&self) -> CostMode;
+// Keep a closed representation so snapshots and proposals describe every
+// executable kernel, including the actual comparison schedule.
+enum ComputeKernel<const N: usize> {
+    Scan,
+    Flag(Dynamic<N>),
 }
 
-struct ExtremaKernel;
-
-impl<const N: usize> ComputeKernel<N> for ExtremaKernel {
-    fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<Value, RunError> {
-        run_extrema(input, fuel)
-    }
-
-    fn run_in(
+impl<const N: usize> ComputeKernel<N> {
+    fn execute(
         &self,
         input: &[u16; N],
-        _arena: &mut Arena,
+        arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<Value, RunError> {
-        // Extrema reads the borrowed slice in place with zero scratch memory.
-        run_extrema(input, fuel)
+        match self {
+            Self::Scan => run_extrema(input, fuel),
+            Self::Flag(program) => match arena {
+                Some(buf) => program.run_in(input, buf, fuel),
+                None => program.run(input, fuel),
+            }
+            .map(Value::Flag),
+        }
     }
 
-    fn obs(&self) -> Observation {
-        Observation::Extrema
-    }
-
-    fn max_fuel(&self) -> usize {
-        extrema_fuel(N)
-    }
-
-    fn mode(&self) -> CostMode {
-        CostMode::Oblivious
-    }
-}
-
-impl<const N: usize, const K: u16, M: Mode> ComputeKernel<N> for Checked<N, K, M> {
-    fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<Value, RunError> {
-        Checked::run(self, input, fuel).map(Value::Flag)
-    }
-
-    fn run_in(
-        &self,
-        input: &[u16; N],
-        arena: &mut Arena,
-        fuel: &mut Fuel,
-    ) -> Result<Value, RunError> {
-        Checked::run_in(self, input, arena, fuel).map(Value::Flag)
-    }
-
-    fn obs(&self) -> Observation {
-        Observation::SpreadFlag(K)
-    }
-
-    fn max_fuel(&self) -> usize {
-        Checked::max_fuel(self)
-    }
-
-    fn mode(&self) -> CostMode {
-        if M::FIXED {
-            CostMode::Oblivious
-        } else {
-            CostMode::Adaptive
+    fn properties(&self) -> (Observation, CostMode, Cost) {
+        match self {
+            Self::Scan => (
+                Observation::Extrema,
+                CostMode::Oblivious,
+                Cost {
+                    work: extrema_fuel(N),
+                    depth: N.saturating_sub(1),
+                },
+            ),
+            Self::Flag(program) => (
+                Observation::SpreadFlag(program.threshold()),
+                program.mode(),
+                Cost {
+                    work: program.max_fuel(),
+                    depth: program.depth(),
+                },
+            ),
         }
     }
 }
 
 enum NodeKind<const N: usize> {
-    Compute(Arc<dyn ComputeKernel<N>>),
+    Compute(ComputeKernel<N>),
     Project {
         parent: NodeId,
         projection: Projection,
@@ -265,6 +256,7 @@ enum NodeKind<const N: usize> {
 
 struct Node<const N: usize> {
     obs: Observation,
+    level: usize,
     kind: NodeKind<N>,
 }
 
@@ -355,6 +347,14 @@ impl<const N: usize> ContractGraph<N> {
         self.used_fuel
     }
 
+    /// Total scan fuel and the longest dependency path, including projections.
+    pub fn cost(&self) -> Cost {
+        Cost {
+            work: self.used_fuel,
+            depth: self.nodes.iter().map(|node| node.level).max().unwrap_or(0),
+        }
+    }
+
     pub fn fuel_limit(&self) -> usize {
         self.max_fuel
     }
@@ -391,28 +391,28 @@ impl<const N: usize> ContractGraph<N> {
 
     /// Add a shared `Extrema` compute node (`N + 2*(N-1)` worst-case fuel).
     pub fn add_extrema(&mut self) -> Result<NodeId, GraphError> {
-        self.add_compute(Arc::new(ExtremaKernel))
+        self.add_compute(ComputeKernel::Scan)
     }
 
     /// Add a certified direct `SpreadFlag(K)` compute node.
-    pub fn add_spread<const K: u16, M: Mode + 'static>(
+    pub fn add_spread<const K: u16, M: Mode>(
         &mut self,
         program: Checked<N, K, M>,
     ) -> Result<NodeId, GraphError> {
-        self.add_compute(Arc::new(program))
+        self.add_compute(ComputeKernel::Flag(program.into_dynamic()))
     }
 
-    fn add_compute(&mut self, kernel: Arc<dyn ComputeKernel<N>>) -> Result<NodeId, GraphError> {
+    fn add_compute(&mut self, kernel: ComputeKernel<N>) -> Result<NodeId, GraphError> {
         if self.nodes.len() >= MAX_NODES {
             return Err(GraphError::TooManyNodes);
         }
-        let mode = kernel.mode();
+        let (obs, mode, cost) = kernel.properties();
         if !self.max_mode.admits(mode) {
             return Err(GraphError::CostMode);
         }
         let needed = self
             .used_fuel
-            .checked_add(kernel.max_fuel())
+            .checked_add(cost.work)
             .ok_or(GraphError::FuelExceeded {
                 needed: usize::MAX,
                 limit: self.max_fuel,
@@ -423,10 +423,10 @@ impl<const N: usize> ContractGraph<N> {
                 limit: self.max_fuel,
             });
         }
-        let obs = kernel.obs();
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node {
             obs,
+            level: cost.depth,
             kind: NodeKind::Compute(kernel),
         });
         self.used_fuel = needed;
@@ -446,17 +446,14 @@ impl<const N: usize> ContractGraph<N> {
         if self.nodes.len() >= MAX_NODES {
             return Err(GraphError::TooManyNodes);
         }
-        let parent_obs = self
-            .nodes
-            .get(parent.0)
-            .ok_or(GraphError::UnknownNode)?
-            .obs;
+        let source = self.nodes.get(parent.0).ok_or(GraphError::UnknownNode)?;
         let obs = projection
-            .output(parent_obs)
+            .output(source.obs)
             .ok_or(GraphError::InvalidProjection)?;
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node {
             obs,
+            level: source.level + 1,
             kind: NodeKind::Project { parent, projection },
         });
         Ok(id)
@@ -558,15 +555,11 @@ impl<const N: usize> ContractGraph<N> {
         let mut values = [None; MAX_NODES];
         for (idx, node) in self.nodes.iter().enumerate() {
             let value = match &node.kind {
-                NodeKind::Compute(kernel) => match arena.as_deref_mut() {
-                    Some(buf) => kernel.run_in(input, buf, active_fuel)?,
-                    None => kernel.run(input, active_fuel)?,
-                },
+                NodeKind::Compute(kernel) => {
+                    kernel.execute(input, arena.as_deref_mut(), active_fuel)?
+                }
                 NodeKind::Project { parent, projection } => {
-                    let parent_node = self
-                        .nodes
-                        .get(parent.0)
-                        .ok_or(RunError::InvalidProgram)?;
+                    let parent_node = self.nodes.get(parent.0).ok_or(RunError::InvalidProgram)?;
                     let parent_value = values
                         .get(parent.0)
                         .copied()
@@ -582,7 +575,6 @@ impl<const N: usize> ContractGraph<N> {
 
         let mut outputs = [None; MAX_OUTPUTS];
         for (idx, binding) in self.outputs.iter().enumerate() {
-            let _ = (binding.domain_index, binding.quota);
             let value = values
                 .get(binding.node.0)
                 .copied()

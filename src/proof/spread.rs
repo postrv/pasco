@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, left_mask, reserved};
 use crate::{
     Fuel,
+    contract::CostMode,
     memory::{Arena, Scratch},
     spread::sealed::Mode,
 };
@@ -141,10 +142,20 @@ pub fn propose<const N: usize>(program: &[Step]) -> Result<Vec<Claim>, ProofErro
 
 #[derive(Debug)]
 pub struct Checked<const N: usize, const K: u16, M> {
+    checked: Dynamic<N>,
+    mode: PhantomData<M>,
+}
+
+/// The threshold and cost mode travel with the exact program they checked.
+/// Graph nodes can use a runtime threshold without inventing a new executor.
+#[derive(Debug)]
+pub(crate) struct Dynamic<const N: usize> {
+    threshold: u16,
+    mode: CostMode,
     program: Vec<Step>,
     min: usize,
     max: usize,
-    mode: PhantomData<M>,
+    depth: usize,
 }
 
 /// Check one local claim per instruction. Each probe examines two values
@@ -156,60 +167,116 @@ pub fn verify<const N: usize, const K: u16, M: Mode>(
     certificate: &[Claim],
     fuel: &mut VerifyFuel,
 ) -> Result<Checked<N, K, M>, ProofError> {
+    let mode = if M::FIXED {
+        CostMode::Oblivious
+    } else {
+        CostMode::Adaptive
+    };
+    Ok(Checked {
+        checked: verify_dynamic(K, mode, program, certificate, fuel)?,
+        mode: PhantomData,
+    })
+}
+
+pub(super) fn verify_dynamic<const N: usize>(
+    threshold: u16,
+    mode: CostMode,
+    program: &[Step],
+    certificate: &[Claim],
+    fuel: &mut VerifyFuel,
+) -> Result<Dynamic<N>, ProofError> {
     check_size(N, program.len().max(certificate.len()))?;
     fuel.reserve(&[N, program.len()])?;
     if program.len() != certificate.len() {
         return Err(ProofError::BadCertificate);
     }
     let mut wires = initial(N)?;
-    let mut min = program.len();
+    let mut first_probe = None;
     for (index, (&step, &claim)) in program.iter().zip(certificate).enumerate() {
         if advance(&mut wires, step)? != claim {
             return Err(ProofError::BadCertificate);
         }
         if matches!(step, Step::Probe(..)) {
-            min = min.min(index + 1);
+            first_probe.get_or_insert(index + 1);
         }
     }
     let first = wires.first().ok_or(ProofError::InvalidWidth)?;
     let last = wires.last().ok_or(ProofError::InvalidWidth)?;
-    if K != 0 && (first.min != N || last.max != N) {
+    if threshold != 0 && (first.min != N || last.max != N) {
         cover_pairs(N, program, fuel)?;
     }
     // Sorted input with a jump from 0 to K at the first probe's right wire
     // hits that probe. For K > 0 all-equal inputs reach the end. For K = 0
     // the first probe always succeeds, including on all-equal inputs.
-    let max = if K == 0 { min } else { program.len() };
-    if M::FIXED && min != max {
+    let min = first_probe.unwrap_or(program.len());
+    let max = if threshold == 0 { min } else { program.len() };
+    if mode == CostMode::Oblivious && min != max {
         return Err(ProofError::VariableWork);
     }
+    let depth = if first_probe.is_some() {
+        // The longest prefix is charged serially, plus the final flag test.
+        max.checked_add(1).ok_or(ProofError::SizeOverflow)?
+    } else {
+        flag_depth(N, program)?
+    };
     let mut steps = reserved(program.len())?;
     steps.extend_from_slice(program);
-    Ok(Checked {
+    Ok(Dynamic {
+        threshold,
+        mode,
         program: steps,
         min,
         max,
-        mode: PhantomData,
+        depth,
     })
 }
 
+// Only comparison networks reach this path. Independent wire pairs can
+// share a level. The final test reads just the two endpoint wires.
+fn flag_depth(width: usize, comparisons: &[Step]) -> Result<usize, ProofError> {
+    let mut levels = reserved(width)?;
+    levels.resize(width, 0usize);
+    let mut deepest = 0;
+    for &step in comparisons {
+        let [a, b] = step.pair(&mut levels).ok_or(ProofError::InvalidWire)?;
+        let next = (*a)
+            .max(*b)
+            .checked_add(1)
+            .ok_or(ProofError::SizeOverflow)?;
+        *a = next;
+        *b = next;
+        deepest = deepest.max(next);
+    }
+    let first = levels.first().ok_or(ProofError::InvalidWidth)?;
+    let last = levels.last().ok_or(ProofError::InvalidWidth)?;
+    let test = first
+        .max(last)
+        .checked_add(1)
+        .ok_or(ProofError::SizeOverflow)?;
+    Ok(deepest.max(test))
+}
+
 impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
+    pub(crate) fn into_dynamic(self) -> Dynamic<N> {
+        self.checked
+    }
+
     pub fn min_work(&self) -> usize {
-        self.min
+        self.checked.min
     }
 
     pub fn max_work(&self) -> usize {
-        self.max
+        self.checked.max
     }
 
     /// The shortest execution, including the initial copy of all N readings.
     pub fn min_fuel(&self) -> usize {
-        N + self.min
+        N + self.min_work()
     }
 
     /// Enough for any input. Width and step counts are bounded at verification.
     pub fn max_fuel(&self) -> usize {
-        N + self.max
+        self.checked.max_fuel()
     }
 
     /// Oblivious programs reserve the entire charge and visit a public prefix.
@@ -217,9 +284,7 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
     /// Adaptive programs charge N up front and each subsequent step as it
     /// executes. They require public inputs.
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
-        fuel.reserve(if M::FIXED { self.max_fuel() } else { N })?;
-        let mut wires = Scratch::copy_from(input)?;
-        self.execute_on(&mut wires, fuel)
+        self.checked.run(input, fuel)
     }
 
     /// Execute using a reusable host-owned arena without touching the global
@@ -230,10 +295,54 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<bool, RunError> {
+        self.checked.run_in(input, arena, fuel)
+    }
+}
+
+impl<const N: usize> Dynamic<N> {
+    pub(crate) fn threshold(&self) -> u16 {
+        self.threshold
+    }
+
+    pub(crate) fn mode(&self) -> CostMode {
+        self.mode
+    }
+
+    pub(crate) fn max_fuel(&self) -> usize {
+        N + self.max
+    }
+
+    pub(crate) fn program(&self) -> &[Step] {
+        &self.program
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
+    }
+
+    fn upfront(&self) -> usize {
+        match self.mode {
+            CostMode::Oblivious => self.max_fuel(),
+            CostMode::Adaptive => N,
+        }
+    }
+
+    pub(crate) fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
+        fuel.reserve(self.upfront())?;
+        let mut wires = Scratch::copy_from(input)?;
+        self.execute_on(&mut wires, fuel)
+    }
+
+    pub(crate) fn run_in(
+        &self,
+        input: &[u16; N],
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<bool, RunError> {
         if arena.capacity() < N {
             return Err(RunError::AllocationFailed);
         }
-        fuel.reserve(if M::FIXED { self.max_fuel() } else { N })?;
+        fuel.reserve(self.upfront())?;
         let mut wires = arena.borrow_u16(input)?;
         self.execute_on(&mut wires, fuel)
     }
@@ -244,20 +353,20 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
             .get(..self.max)
             .ok_or(RunError::InvalidProgram)?;
         let mut hit = false;
-        if M::FIXED {
+        if self.mode == CostMode::Oblivious {
             for &step in prefix {
-                hit |= step.execute(wires, K)?;
+                hit |= step.execute(wires, self.threshold)?;
             }
         } else {
             for &step in prefix {
                 fuel.reserve(1)?;
-                if step.execute(wires, K)? {
+                if step.execute(wires, self.threshold)? {
                     return Ok(true);
                 }
             }
         }
         let first = wires.first().ok_or(RunError::InvalidProgram)?;
         let last = wires.last().ok_or(RunError::InvalidProgram)?;
-        Ok(hit | (first.abs_diff(*last) >= K))
+        Ok(hit | (first.abs_diff(*last) >= self.threshold))
     }
 }

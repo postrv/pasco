@@ -6,6 +6,7 @@ use super::{
     MAX_REWRITES, MAX_STEPS, MAX_WIDTH, Merge, ProofError, Rewrite, SelectionContract, VerifyFuel,
     reserved,
 };
+use crate::contract::CostMode;
 use crate::evolution::Rejected;
 use crate::spread::sealed::Mode;
 use ProofError::InvalidFrame;
@@ -14,7 +15,8 @@ const MAGIC: &[u8; 4] = b"NLG1";
 const SELECT: u8 = 1;
 const SPREAD: u8 = 2;
 const LEMMA: u8 = 3;
-const HEADER: usize = 21;
+pub(crate) const HEADER: usize = 21;
+pub(crate) const SPREAD_STEP_BYTES: usize = 9;
 // The largest frame is an upgrade whose every rewrite is a lemma application.
 pub const MAX_FRAME: usize = HEADER + MAX_STEPS * 4 + MAX_REWRITES * 7;
 
@@ -59,7 +61,11 @@ fn header(
     claims: usize,
     payload: usize,
 ) -> Result<Vec<u8>, ProofError> {
-    let mut out = reserved(HEADER + payload)?;
+    let mut out = reserved(
+        HEADER
+            .checked_add(payload)
+            .ok_or(ProofError::SizeOverflow)?,
+    )?;
     out.extend(MAGIC);
     out.push(kind);
     put(&mut out, width)?;
@@ -146,18 +152,31 @@ pub fn encode_spread<const N: usize, const K: u16>(
     program: &[Step],
     claims: &[Claim],
 ) -> Result<Vec<u8>, ProofError> {
+    encode_dynamic::<N>(K, program, claims)
+}
+
+/// Encode the same spread frame when a graph's threshold is known at runtime.
+pub fn encode_dynamic<const N: usize>(
+    threshold: u16,
+    program: &[Step],
+    claims: &[Claim],
+) -> Result<Vec<u8>, ProofError> {
     check_limits(N, program.len(), claims.len())?;
     if program.len() != claims.len() {
         return Err(InvalidFrame);
     }
+    let payload = program
+        .len()
+        .checked_mul(SPREAD_STEP_BYTES)
+        .ok_or(ProofError::SizeOverflow)?;
     let mut out = header(
         SPREAD,
         N,
-        K,
+        threshold,
         0,
         program.len(),
         claims.len(),
-        program.len() * 9,
+        payload,
     )?;
     for (&step, claim) in program.iter().zip(claims) {
         let (opcode, i, j) = match step {
@@ -233,7 +252,10 @@ pub(crate) fn decode_header<'a>(
     match kind {
         SELECT => {}
         LEMMA if revision == 0 => {}
-        SPREAD if revision == 0 && steps == count && bytes.len() == steps * 9 => {}
+        SPREAD
+            if revision == 0
+                && steps == count
+                && steps.checked_mul(SPREAD_STEP_BYTES) == Some(bytes.len()) => {}
         _ => return Err(InvalidFrame),
     }
     Ok(Header {
@@ -327,6 +349,38 @@ impl Header<'_> {
             proof,
         })
     }
+
+    fn spread<const N: usize>(
+        self,
+        expected_threshold: Option<u16>,
+        fuel: &mut VerifyFuel,
+    ) -> Result<(Vec<Step>, Vec<Claim>), ProofError> {
+        if self.kind != SPREAD
+            || self.width != N
+            || expected_threshold.is_some_and(|k| k != self.parameter)
+        {
+            return Err(ProofError::WrongContract);
+        }
+        fuel.reserve(&[self.body.len()])?;
+        let mut body = self.body;
+        let mut program = reserved(self.steps)?;
+        let mut claims = reserved(self.steps)?;
+        for _ in 0..self.steps {
+            let [op] = take(&mut body)?;
+            let i = word(&mut body)?;
+            let j = word(&mut body)?;
+            program.push(match op {
+                0 => Step::Compare(i, j),
+                1 => Step::Probe(i, j),
+                _ => return Err(InvalidFrame),
+            });
+            claims.push(Claim {
+                min: word(&mut body)?,
+                max: word(&mut body)?,
+            });
+        }
+        Ok((program, claims))
+    }
 }
 
 /// Host-only diagnostics. Neither a mode nor a disclosure policy is taken
@@ -335,35 +389,34 @@ pub fn verify_spread<const N: usize, const K: u16, M: Mode>(
     bytes: &[u8],
     fuel: &mut VerifyFuel,
 ) -> Result<spread::Checked<N, K, M>, ProofError> {
-    let header = decode_header(bytes, fuel)?;
-    header.require(SPREAD, N, K)?;
-    fuel.reserve(&[header.body.len()])?;
-    let mut body = header.body;
-    let mut program = reserved(header.steps)?;
-    let mut claims = reserved(header.steps)?;
-    for _ in 0..header.steps {
-        let [op] = take(&mut body)?;
-        let i = word(&mut body)?;
-        let j = word(&mut body)?;
-        program.push(match op {
-            0 => Step::Compare(i, j),
-            1 => Step::Probe(i, j),
-            _ => return Err(InvalidFrame),
-        });
-        claims.push(Claim {
-            min: word(&mut body)?,
-            max: word(&mut body)?,
-        });
-    }
+    let (program, claims) = decode_header(bytes, fuel)?.spread::<N>(Some(K), fuel)?;
     spread::verify(&program, &claims, fuel)
+}
+
+/// Each nested frame incurs the same ingress, byte and proof charges as
+/// `verify_spread`. The graph checker binds the resulting threshold to a slot.
+pub(crate) fn verify_dynamic<const N: usize>(
+    frame: &[u8],
+    mode: CostMode,
+    fuel: &mut VerifyFuel,
+) -> Result<spread::Dynamic<N>, ProofError> {
+    let header = decode_header(frame, fuel)?;
+    let threshold = header.parameter;
+    let (program, claims) = header.spread::<N>(None, fuel)?;
+    spread::verify_dynamic(threshold, mode, &program, &claims, fuel)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::proof::CertifiedLemma;
+    use crate::proof::spread::{
+        Step::{Compare, Probe},
+        propose,
+    };
     use crate::spread::Oblivious;
     use crate::tags::MinWeight;
+    use crate::{Arena, Fuel};
 
     fn decode(bytes: &[u8]) -> Result<Reduction, ProofError> {
         let mut fuel = VerifyFuel::new(1 + bytes.len());
@@ -378,6 +431,92 @@ mod tests {
         slot: 2,
         offset: 4,
     };
+
+    #[test]
+    fn typed_and_runtime_thresholds_share_bytes_charges_and_execution() {
+        let steps = [Compare(0, 1), Compare(2, 3), Compare(0, 2), Compare(1, 3)];
+        let claims = propose::<4>(&steps).unwrap();
+        let frame = encode_dynamic::<4>(17, &steps, &claims).unwrap();
+        assert_eq!(frame, encode_spread::<4, 17>(&steps, &claims).unwrap());
+        let fee = 1 + frame.len() + 4 + steps.len();
+        let mut budget = VerifyFuel::new(2 * fee);
+        let typed = verify_spread::<4, 17, Oblivious>(&frame, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), fee);
+        let runtime = verify_dynamic::<4>(&frame, CostMode::Oblivious, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        let mut arena = Arena::try_new(4).unwrap();
+        for checked in [typed.into_dynamic(), runtime] {
+            assert_eq!(checked.threshold(), 17);
+            assert_eq!(checked.mode(), CostMode::Oblivious);
+            assert_eq!(checked.program(), steps);
+            assert_eq!((checked.max_fuel(), checked.depth()), (8, 3));
+            for (input, flag) in [([32, 25, 16, 24], false), ([32, 25, 15, 24], true)] {
+                let mut short = Fuel::new(7);
+                assert!(checked.run_in(&input, &mut arena, &mut short).is_err());
+                assert_eq!(short.remaining(), 7);
+                let mut fuel = Fuel::new(16);
+                assert_eq!(checked.run(&input, &mut fuel), Ok(flag));
+                assert_eq!(checked.run_in(&input, &mut arena, &mut fuel), Ok(flag));
+                assert_eq!(fuel.remaining(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn flag_depth_uses_wire_dependencies_and_the_final_test() {
+        let steps: Vec<_> = (0..16)
+            .step_by(2)
+            .map(|i| Compare(i, i + 1))
+            .chain((2..16).step_by(2).map(|i| Compare(0, i)))
+            .chain((1..15).step_by(2).map(|i| Compare(i, 15)))
+            .collect();
+        let claims = propose::<16>(&steps).unwrap();
+        let frame = encode_dynamic::<16>(10, &steps, &claims).unwrap();
+        let mut budget = VerifyFuel::new(1 + frame.len() + 38);
+        let plan = verify_dynamic::<16>(&frame, CostMode::Oblivious, &mut budget).unwrap();
+        assert_eq!((plan.max_fuel(), plan.depth()), (38, 9));
+        assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn runtime_probes_pay_for_pair_coverage_and_use_the_longest_prefix() {
+        let steps = [
+            Compare(0, 1),
+            Compare(2, 3),
+            Probe(0, 1),
+            Probe(2, 3),
+            Probe(1, 2),
+        ];
+        let claims = propose::<4>(&steps).unwrap();
+        let frame = encode_dynamic::<4>(10, &steps, &claims).unwrap();
+        let base = 1 + frame.len() + 4 + steps.len();
+        let pair_fee = 4 * (8 + steps.len() + 1);
+        let mut short = VerifyFuel::new(base + pair_fee - 1);
+        assert_eq!(
+            verify_dynamic::<4>(&frame, CostMode::Adaptive, &mut short).unwrap_err(),
+            ProofError::Exhausted
+        );
+        assert_eq!(short.remaining(), pair_fee - 1);
+        let mut budget = VerifyFuel::new(2 * (base + pair_fee));
+        assert_eq!(
+            verify_dynamic::<4>(&frame, CostMode::Oblivious, &mut budget).unwrap_err(),
+            ProofError::VariableWork
+        );
+        let adaptive = verify_dynamic::<4>(&frame, CostMode::Adaptive, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!((adaptive.max_fuel(), adaptive.depth()), (9, 6));
+        let mut fuel = Fuel::new(9);
+        assert_eq!(adaptive.run(&[0, 10, 5, 5], &mut fuel), Ok(true));
+        assert_eq!(fuel.remaining(), 2);
+
+        // With K = 0 the first probe is unconditional, even in fixed mode.
+        let zero = encode_dynamic::<4>(0, &steps, &claims).unwrap();
+        let mut budget = VerifyFuel::new(base);
+        let fixed = verify_dynamic::<4>(&zero, CostMode::Oblivious, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!((fixed.max_fuel(), fixed.depth()), (7, 4));
+        assert_eq!(fixed.run(&[0; 4], &mut Fuel::new(7)), Ok(true));
+    }
 
     #[test]
     fn a_selection_header_can_decline_a_body_without_funding_it() {
@@ -421,9 +560,13 @@ mod tests {
         let spread =
             encode_spread::<2, 10>(&[Step::Compare(0, 1)], &[Claim { min: 2, max: 2 }]).unwrap();
         let lemma = encode_lemma::<MinWeight, 2>(&[Merge(0, 1)], &[Merge(0, 1)], &[]).unwrap();
-        let mut fuel = VerifyFuel::new(2 * (1 + HEADER));
+        let mut fuel = VerifyFuel::new(3 * (1 + HEADER));
         assert!(matches!(
             verify_spread::<2, 11, Oblivious>(&spread, &mut fuel),
+            Err(ProofError::WrongContract)
+        ));
+        assert!(matches!(
+            verify_dynamic::<3>(&spread, CostMode::Adaptive, &mut fuel),
             Err(ProofError::WrongContract)
         ));
         assert!(matches!(

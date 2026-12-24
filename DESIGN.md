@@ -692,12 +692,13 @@ heap allocations; a single fused `SpreadFlag(10)` graph drops to **38 fuel**;
 and two separately fused spread roots (`38 + 38 = 76`) are rejected by the
 46-fuel grant, showing when sharing beats fusion.
 
-## Proposed next step
+## Proof-carrying graph upgrades
 
-[Milestone 7](docs/milestone-7.md) specifies how a live graph could accept
-a replacement while preserving each output and its authority. It includes
-a worked lowering of [farm.pasco](examples/farm.pasco) and acceptance tests
-for a future Rust implementation.
+[Milestone 7](docs/milestone-7.md) explains how the [graph service](src/evolution/graph.rs)
+checks every slot of a proposed replacement. The [public tests](tests/graph_service.rs)
+exercise the graph behind [farm.pasco](examples/farm.pasco). The
+[private tests](tests/private_graph_service.rs) follow a spent release
+through an upgrade, rollback and owner migration.
 
 ## Trust boundary and open decisions
 
