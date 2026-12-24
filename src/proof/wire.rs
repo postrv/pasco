@@ -161,7 +161,16 @@ pub fn encode_dynamic<const N: usize>(
     program: &[Step],
     claims: &[Claim],
 ) -> Result<Vec<u8>, ProofError> {
-    check_limits(N, program.len(), claims.len())?;
+    encode_dynamic_width(N, threshold, program, claims)
+}
+
+pub(crate) fn encode_dynamic_width(
+    width: usize,
+    threshold: u16,
+    program: &[Step],
+    claims: &[Claim],
+) -> Result<Vec<u8>, ProofError> {
+    check_limits(width, program.len(), claims.len())?;
     if program.len() != claims.len() {
         return Err(InvalidFrame);
     }
@@ -171,7 +180,7 @@ pub fn encode_dynamic<const N: usize>(
         .ok_or(ProofError::SizeOverflow)?;
     let mut out = header(
         SPREAD,
-        N,
+        width,
         threshold,
         0,
         program.len(),
@@ -350,17 +359,13 @@ impl Header<'_> {
         })
     }
 
-    fn spread<const N: usize>(
+    fn spread(
         self,
-        expected_threshold: Option<u16>,
+        width: usize,
+        expected_threshold: u16,
         fuel: &mut VerifyFuel,
     ) -> Result<(Vec<Step>, Vec<Claim>), ProofError> {
-        if self.kind != SPREAD
-            || self.width != N
-            || expected_threshold.is_some_and(|k| k != self.parameter)
-        {
-            return Err(ProofError::WrongContract);
-        }
+        self.require(SPREAD, width, expected_threshold)?;
         fuel.reserve(&[self.body.len()])?;
         let mut body = self.body;
         let mut program = reserved(self.steps)?;
@@ -389,39 +394,41 @@ pub fn verify_spread<const N: usize, const K: u16, M: Mode>(
     bytes: &[u8],
     fuel: &mut VerifyFuel,
 ) -> Result<spread::Checked<N, K, M>, ProofError> {
-    let (program, claims) = decode_header(bytes, fuel)?.spread::<N>(Some(K), fuel)?;
+    let (program, claims) = decode_header(bytes, fuel)?.spread(N, K, fuel)?;
     spread::verify(&program, &claims, fuel)
 }
 
 // Proposers can read a public threshold without running the proof. Executable
 // nodes still require the full nested verifier on admission.
-pub(crate) fn spread_threshold<const N: usize>(bytes: &[u8]) -> Result<u16, ProofError> {
+pub(crate) fn spread_threshold(width: usize, bytes: &[u8]) -> Result<u16, ProofError> {
     let header = decode_header(bytes, &mut VerifyFuel::new(1 + HEADER))?;
-    header.require(SPREAD, N, header.parameter)?;
+    header.require(SPREAD, width, header.parameter)?;
     Ok(header.parameter)
 }
 
 /// Each nested frame incurs the same ingress, byte and proof charges as
 /// `verify_spread`. The graph checker binds the resulting threshold to a slot.
-pub(crate) fn verify_dynamic<const N: usize>(
+pub(crate) fn verify_dynamic_width<const N: usize>(
+    width: usize,
     frame: &[u8],
     mode: CostMode,
     fuel: &mut VerifyFuel,
 ) -> Result<spread::Dynamic<N>, ProofError> {
     let header = decode_header(frame, fuel)?;
+    spread::check_width::<N>(width)?;
     let threshold = header.parameter;
-    let (program, claims) = header.spread::<N>(None, fuel)?;
-    spread::verify_dynamic(threshold, mode, &program, &claims, fuel)
+    let (program, claims) = header.spread(width, threshold, fuel)?;
+    spread::verify_dynamic(width, threshold, mode, &program, &claims, fuel)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proof::CertifiedLemma;
     use crate::proof::spread::{
         Step::{Compare, Probe},
         propose,
     };
+    use crate::proof::{CertifiedLemma, RunError};
     use crate::spread::Oblivious;
     use crate::tags::MinWeight;
     use crate::{Arena, Fuel};
@@ -441,6 +448,71 @@ mod tests {
     };
 
     #[test]
+    fn runtime_width_checks_both_the_contract_and_the_execution_slice() {
+        let steps = [Compare(0, 1)];
+        let claims = propose::<2>(&steps).unwrap();
+        let frame = encode_dynamic_width(2, 7, &steps, &claims).unwrap();
+        assert_eq!(frame, encode_dynamic::<2>(7, &steps, &claims).unwrap());
+        assert_eq!(spread_threshold(2, &frame), Ok(7));
+        assert_eq!(spread_threshold(3, &frame), Err(ProofError::WrongContract));
+        let mut header_budget = VerifyFuel::new(2 * (1 + HEADER));
+        let mode = CostMode::Oblivious;
+        assert_eq!(
+            verify_dynamic_width::<0>(3, &frame, mode, &mut header_budget).unwrap_err(),
+            ProofError::WrongContract
+        );
+        assert_eq!(
+            verify_dynamic_width::<3>(2, &frame, mode, &mut header_budget).unwrap_err(),
+            ProofError::InvalidWidth
+        );
+        assert_eq!(header_budget.remaining(), 0);
+        let mut budget = VerifyFuel::new(1 + frame.len() + 3);
+        let plan = verify_dynamic_width::<0>(2, &frame, mode, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!((plan.max_fuel(), plan.depth()), (3, 2));
+        let mut fuel = Fuel::new(3);
+        let mut arena = Arena::try_new(3).unwrap();
+        assert_eq!(
+            plan.run_slice(&[0], Some(&mut arena), &mut fuel),
+            Err(RunError::InvalidProgram)
+        );
+        assert_eq!(
+            plan.run_slice(&[0, 1, 2], None, &mut fuel),
+            Err(RunError::InvalidProgram)
+        );
+        assert_eq!(fuel.remaining(), 3);
+        assert_eq!(plan.run_slice(&[8, 1], None, &mut fuel), Ok(true));
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
+    fn runtime_flag_charges_for_every_wire_at_the_width_limit() {
+        for width in [0, MAX_WIDTH + 1] {
+            assert_eq!(
+                encode_dynamic_width(width, 0, &[], &[]),
+                Err(ProofError::InvalidWidth)
+            );
+        }
+        assert_eq!(
+            encode_dynamic::<0>(0, &[], &[]),
+            Err(ProofError::InvalidWidth)
+        );
+        let frame = encode_dynamic_width(MAX_WIDTH, 0, &[], &[]).unwrap();
+        let mut budget = VerifyFuel::new(1 + frame.len() + MAX_WIDTH);
+        let plan =
+            verify_dynamic_width::<0>(MAX_WIDTH, &frame, CostMode::Oblivious, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!((plan.max_fuel(), plan.depth()), (MAX_WIDTH, 1));
+        let mut fuel = Fuel::new(MAX_WIDTH);
+        let mut arena = Arena::try_new(MAX_WIDTH).unwrap();
+        assert_eq!(
+            plan.run_slice(&[1; MAX_WIDTH], Some(&mut arena), &mut fuel),
+            Ok(true)
+        );
+        assert_eq!(fuel.remaining(), 0);
+    }
+
+    #[test]
     fn typed_and_runtime_thresholds_share_bytes_charges_and_execution() {
         let steps = [Compare(0, 1), Compare(2, 3), Compare(0, 2), Compare(1, 3)];
         let claims = propose::<4>(&steps).unwrap();
@@ -450,7 +522,8 @@ mod tests {
         let mut budget = VerifyFuel::new(2 * fee);
         let typed = verify_spread::<4, 17, Oblivious>(&frame, &mut budget).unwrap();
         assert_eq!(budget.remaining(), fee);
-        let runtime = verify_dynamic::<4>(&frame, CostMode::Oblivious, &mut budget).unwrap();
+        let runtime =
+            verify_dynamic_width::<4>(4, &frame, CostMode::Oblivious, &mut budget).unwrap();
         assert_eq!(budget.remaining(), 0);
         let mut arena = Arena::try_new(4).unwrap();
         for checked in [typed.into_dynamic(), runtime] {
@@ -460,11 +533,18 @@ mod tests {
             assert_eq!((checked.max_fuel(), checked.depth()), (8, 3));
             for (input, flag) in [([32, 25, 16, 24], false), ([32, 25, 15, 24], true)] {
                 let mut short = Fuel::new(7);
-                assert!(checked.run_in(&input, &mut arena, &mut short).is_err());
+                assert!(
+                    checked
+                        .run_slice(&input, Some(&mut arena), &mut short)
+                        .is_err()
+                );
                 assert_eq!(short.remaining(), 7);
                 let mut fuel = Fuel::new(16);
-                assert_eq!(checked.run(&input, &mut fuel), Ok(flag));
-                assert_eq!(checked.run_in(&input, &mut arena, &mut fuel), Ok(flag));
+                assert_eq!(checked.run_slice(&input, None, &mut fuel), Ok(flag));
+                assert_eq!(
+                    checked.run_slice(&input, Some(&mut arena), &mut fuel),
+                    Ok(flag)
+                );
                 assert_eq!(fuel.remaining(), 0);
             }
         }
@@ -481,7 +561,8 @@ mod tests {
         let claims = propose::<16>(&steps).unwrap();
         let frame = encode_dynamic::<16>(10, &steps, &claims).unwrap();
         let mut budget = VerifyFuel::new(1 + frame.len() + 38);
-        let plan = verify_dynamic::<16>(&frame, CostMode::Oblivious, &mut budget).unwrap();
+        let plan =
+            verify_dynamic_width::<16>(16, &frame, CostMode::Oblivious, &mut budget).unwrap();
         assert_eq!((plan.max_fuel(), plan.depth()), (38, 9));
         assert_eq!(budget.remaining(), 0);
     }
@@ -501,29 +582,33 @@ mod tests {
         let pair_fee = 4 * (8 + steps.len() + 1);
         let mut short = VerifyFuel::new(base + pair_fee - 1);
         assert_eq!(
-            verify_dynamic::<4>(&frame, CostMode::Adaptive, &mut short).unwrap_err(),
+            verify_dynamic_width::<0>(4, &frame, CostMode::Adaptive, &mut short).unwrap_err(),
             ProofError::Exhausted
         );
         assert_eq!(short.remaining(), pair_fee - 1);
         let mut budget = VerifyFuel::new(2 * (base + pair_fee));
         assert_eq!(
-            verify_dynamic::<4>(&frame, CostMode::Oblivious, &mut budget).unwrap_err(),
+            verify_dynamic_width::<0>(4, &frame, CostMode::Oblivious, &mut budget).unwrap_err(),
             ProofError::VariableWork
         );
-        let adaptive = verify_dynamic::<4>(&frame, CostMode::Adaptive, &mut budget).unwrap();
+        let adaptive =
+            verify_dynamic_width::<0>(4, &frame, CostMode::Adaptive, &mut budget).unwrap();
         assert_eq!(budget.remaining(), 0);
         assert_eq!((adaptive.max_fuel(), adaptive.depth()), (9, 6));
         let mut fuel = Fuel::new(9);
-        assert_eq!(adaptive.run(&[0, 10, 5, 5], &mut fuel), Ok(true));
+        assert_eq!(
+            adaptive.run_slice(&[0, 10, 5, 5], None, &mut fuel),
+            Ok(true)
+        );
         assert_eq!(fuel.remaining(), 2);
 
         // With K = 0 the first probe is unconditional, even in fixed mode.
         let zero = encode_dynamic::<4>(0, &steps, &claims).unwrap();
         let mut budget = VerifyFuel::new(base);
-        let fixed = verify_dynamic::<4>(&zero, CostMode::Oblivious, &mut budget).unwrap();
+        let fixed = verify_dynamic_width::<0>(4, &zero, CostMode::Oblivious, &mut budget).unwrap();
         assert_eq!(budget.remaining(), 0);
         assert_eq!((fixed.max_fuel(), fixed.depth()), (7, 4));
-        assert_eq!(fixed.run(&[0; 4], &mut Fuel::new(7)), Ok(true));
+        assert_eq!(fixed.run_slice(&[0; 4], None, &mut Fuel::new(7)), Ok(true));
     }
 
     #[test]
@@ -574,7 +659,7 @@ mod tests {
             Err(ProofError::WrongContract)
         ));
         assert!(matches!(
-            verify_dynamic::<3>(&spread, CostMode::Adaptive, &mut fuel),
+            verify_dynamic_width::<3>(3, &spread, CostMode::Adaptive, &mut fuel),
             Err(ProofError::WrongContract)
         ));
         assert!(matches!(

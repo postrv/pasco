@@ -121,11 +121,8 @@ pub(crate) fn extrema_fuel(width: usize) -> usize {
     width + 2 * width.saturating_sub(1)
 }
 
-pub(crate) fn run_extrema<const N: usize>(
-    input: &[u16; N],
-    fuel: &mut Fuel,
-) -> Result<Value, RunError> {
-    fuel.reserve(extrema_fuel(N))?;
+pub(crate) fn run_extrema(input: &[u16], fuel: &mut Fuel) -> Result<Value, RunError> {
+    fuel.reserve(extrema_fuel(input.len()))?;
     let (&first, rest) = input.split_first().ok_or(RunError::InvalidProgram)?;
     let (lo, hi) = rest
         .iter()

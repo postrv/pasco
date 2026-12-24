@@ -99,7 +99,7 @@ fn check_pair(i: usize, j: usize, width: usize) -> Result<(), ProofError> {
 impl GraphPlan {
     // Use the same encoding for sizing and writing. A frame fits in one
     // fallibly reserved buffer, even with multiple embedded networks.
-    fn body<const N: usize>(&self, mut emit: impl FnMut(&[u8])) -> Result<(), ProofError> {
+    fn body(&self, width: usize, mut emit: impl FnMut(&[u8])) -> Result<(), ProofError> {
         use Projection::*;
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
@@ -155,7 +155,7 @@ impl GraphPlan {
                         let Step::Compare(i, j) = step else {
                             return Err(InvalidFrame);
                         };
-                        check_pair(i, j, N)?;
+                        check_pair(i, j, width)?;
                         for n in [i, j, min, max] {
                             emit(&u16::try_from(n).map_err(|_| InvalidFrame)?.to_le_bytes());
                         }
@@ -169,10 +169,12 @@ impl GraphPlan {
         Ok(())
     }
 
-    pub(super) fn encoded_len<const N: usize>(&self) -> Result<usize, ProofError> {
-        limits(N, self.nodes.len(), self.outputs.len())?;
+    pub(super) fn encoded_len(&self, width: usize) -> Result<usize, ProofError> {
+        limits(width, self.nodes.len(), self.outputs.len())?;
         let mut length = Some(HEADER);
-        self.body::<N>(|part| length = length.and_then(|n| n.checked_add(part.len())))?;
+        self.body(width, |part| {
+            length = length.and_then(|n| n.checked_add(part.len()))
+        })?;
         let length = length.ok_or(ProofError::SizeOverflow)?;
         if length > MAX_FRAME {
             return Err(TooLarge);
@@ -181,16 +183,20 @@ impl GraphPlan {
     }
 
     pub fn encode<const N: usize>(&self, head: GraphHead) -> Result<Vec<u8>, ProofError> {
-        let length = self.encoded_len::<N>()?;
+        self.encode_width(N, head)
+    }
+
+    pub fn encode_width(&self, width: usize, head: GraphHead) -> Result<Vec<u8>, ProofError> {
+        let length = self.encoded_len(width)?;
         let mut bytes = reserved(length)?;
         bytes.extend(MAGIC);
-        bytes.extend((N as u16).to_le_bytes());
+        bytes.extend((width as u16).to_le_bytes());
         bytes.extend(head.revision.to_le_bytes());
         bytes.extend(head.digest.as_bytes());
         bytes.push(self.nodes.len() as u8);
         bytes.push(self.outputs.len() as u8);
         bytes.extend(((length - HEADER) as u32).to_le_bytes());
-        self.body::<N>(|part| bytes.extend_from_slice(part))?;
+        self.body(width, |part| bytes.extend_from_slice(part))?;
         Ok(bytes)
     }
 }
@@ -248,7 +254,8 @@ fn projection(bytes: &mut &[u8]) -> Result<Projection, ProofError> {
 
 // Preflight the complete body without allocating. A second pass fills the
 // exact-sized buffers only after the node and output charges are funded.
-fn parse_body<const N: usize>(
+fn parse_body(
+    width: usize,
     mut bytes: &[u8],
     nodes: usize,
     outputs: usize,
@@ -288,7 +295,7 @@ fn parse_body<const N: usize>(
                 for _ in 0..count {
                     let i = word(&mut bytes)?;
                     let j = word(&mut bytes)?;
-                    check_pair(i, j, N)?;
+                    check_pair(i, j, width)?;
                     let min = word(&mut bytes)?;
                     let max = word(&mut bytes)?;
                     if plan.is_some() {
@@ -317,7 +324,8 @@ fn parse_body<const N: usize>(
     Ok(())
 }
 
-pub(crate) fn decode<const N: usize>(
+pub(crate) fn decode(
+    expected_width: usize,
     mut frame: &[u8],
     head: GraphHead,
     outputs: usize,
@@ -339,7 +347,7 @@ pub(crate) fn decode<const N: usize>(
     let slots = usize::from(byte(&mut frame)?);
     let body_bytes = length(&mut frame)?;
     limits(width, nodes, slots)?;
-    if width != N || slots != outputs {
+    if width != expected_width || slots != outputs {
         return Err(ProofError::WrongContract);
     }
     if revision != head.revision || &digest != head.digest.as_bytes() {
@@ -350,13 +358,13 @@ pub(crate) fn decode<const N: usize>(
     }
 
     fuel.reserve(&[body_bytes])?;
-    parse_body::<N>(frame, nodes, slots, None)?;
+    parse_body(width, frame, nodes, slots, None)?;
     fuel.reserve(&[nodes, slots])?;
     let mut plan = GraphPlan {
         nodes: reserved(nodes)?,
         outputs: reserved(slots)?,
     };
-    parse_body::<N>(frame, nodes, slots, Some(&mut plan))?;
+    parse_body(width, frame, nodes, slots, Some(&mut plan))?;
     Ok(plan)
 }
 
@@ -409,13 +417,13 @@ mod tests {
         assert_eq!(bytes, golden);
         let mut short = VerifyFuel::new(90);
         assert_eq!(
-            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut short),
+            decode(16, &bytes, HEAD, 5, MAX_FRAME, &mut short),
             Err(ProofError::Exhausted)
         );
         assert_eq!(short.remaining(), 10);
         let mut exact = VerifyFuel::new(91);
         assert_eq!(
-            decode::<16>(&bytes, HEAD, 5, bytes.len(), &mut exact),
+            decode(16, &bytes, HEAD, 5, bytes.len(), &mut exact),
             Ok(plan)
         );
         assert_eq!(exact.remaining(), 0);
@@ -450,7 +458,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            decode::<4>(&bytes, HEAD, 2, MAX_FRAME, &mut VerifyFuel::new(200)),
+            decode(4, &bytes, HEAD, 2, MAX_FRAME, &mut VerifyFuel::new(200)),
             Ok(plan)
         );
     }
@@ -460,7 +468,7 @@ mod tests {
         let bytes = example().encode::<16>(HEAD).unwrap();
         let mut fuel = VerifyFuel::new(1);
         assert_eq!(
-            decode::<16>(&bytes, HEAD, 5, bytes.len() - 1, &mut fuel),
+            decode(16, &bytes, HEAD, 5, bytes.len() - 1, &mut fuel),
             Err(TooLarge)
         );
         assert_eq!(fuel.remaining(), 0);
@@ -476,16 +484,13 @@ mod tests {
             let mut bad = bytes.clone();
             bad[offset] ^= if offset == 46 { 64 } else { 1 };
             let mut fuel = VerifyFuel::new(53);
-            assert_eq!(
-                decode::<16>(&bad, HEAD, 5, MAX_FRAME, &mut fuel),
-                Err(error)
-            );
+            assert_eq!(decode(16, &bad, HEAD, 5, MAX_FRAME, &mut fuel), Err(error));
             assert_eq!(fuel.remaining(), 0);
         }
         for end in 0..HEADER {
             let mut fuel = VerifyFuel::new(1 + end);
             assert_eq!(
-                decode::<16>(&bytes[..end], HEAD, 5, MAX_FRAME, &mut fuel),
+                decode(16, &bytes[..end], HEAD, 5, MAX_FRAME, &mut fuel),
                 Err(InvalidFrame)
             );
             assert_eq!(fuel.remaining(), 0);
@@ -500,7 +505,7 @@ mod tests {
             bad[HEADER + offset] = value;
             let mut fuel = VerifyFuel::new(1 + bad.len());
             assert_eq!(
-                decode::<16>(&bad, HEAD, 5, MAX_FRAME, &mut fuel),
+                decode(16, &bad, HEAD, 5, MAX_FRAME, &mut fuel),
                 Err(InvalidFrame)
             );
             assert_eq!(fuel.remaining(), 0);
@@ -509,7 +514,7 @@ mod tests {
         trailing.push(0);
         trailing[48] += 1;
         assert_eq!(
-            decode::<16>(&trailing, HEAD, 5, MAX_FRAME, &mut VerifyFuel::new(100)),
+            decode(16, &trailing, HEAD, 5, MAX_FRAME, &mut VerifyFuel::new(100)),
             Err(InvalidFrame)
         );
     }
@@ -525,7 +530,7 @@ mod tests {
         let mut bytes = plan.encode::<2>(HEAD).unwrap();
         assert_eq!(&bytes[HEADER..HEADER + 5], &[2, 30, 0, 0, 0]);
         let mut fuel = VerifyFuel::new(1 + bytes.len() + 2);
-        assert_eq!(decode::<2>(&bytes, HEAD, 1, MAX_FRAME, &mut fuel), Ok(plan));
+        assert_eq!(decode(2, &bytes, HEAD, 1, MAX_FRAME, &mut fuel), Ok(plan));
         assert_eq!(fuel.remaining(), 0);
         for (len, error) in [
             (20u32, InvalidFrame),
@@ -535,7 +540,7 @@ mod tests {
         ] {
             bytes[HEADER + 1..HEADER + 5].copy_from_slice(&len.to_le_bytes());
             assert_eq!(
-                decode::<2>(&bytes, HEAD, 1, MAX_FRAME, &mut VerifyFuel::new(100)),
+                decode(2, &bytes, HEAD, 1, MAX_FRAME, &mut VerifyFuel::new(100)),
                 Err(error)
             );
         }
@@ -569,15 +574,12 @@ mod tests {
         assert_eq!(&bytes[ninth..ninth + 8], &[0, 0, 2, 0, 4, 0, 0, 0]);
         let mut short = VerifyFuel::new(268);
         assert_eq!(
-            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut short),
+            decode(16, &bytes, HEAD, 5, MAX_FRAME, &mut short),
             Err(ProofError::Exhausted)
         );
         assert_eq!(short.remaining(), 10);
         let mut exact = VerifyFuel::new(269);
-        assert_eq!(
-            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut exact),
-            Ok(plan)
-        );
+        assert_eq!(decode(16, &bytes, HEAD, 5, MAX_FRAME, &mut exact), Ok(plan));
         assert_eq!(exact.remaining(), 0);
     }
 
@@ -621,7 +623,7 @@ mod tests {
             let mut bad = bytes.clone();
             bad[HEADER + offset] = value;
             let mut fuel = VerifyFuel::new(1 + bad.len());
-            assert_eq!(decode::<2>(&bad, HEAD, 1, MAX_FRAME, &mut fuel), Err(error));
+            assert_eq!(decode(2, &bad, HEAD, 1, MAX_FRAME, &mut fuel), Err(error));
             assert_eq!(fuel.remaining(), 0);
         }
     }

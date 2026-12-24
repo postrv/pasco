@@ -50,10 +50,17 @@ pub struct Claim {
     pub max: usize,
 }
 
-fn check_size(width: usize, steps: usize) -> Result<(), ProofError> {
-    if !(1..=MAX_WIDTH).contains(&width) {
+// Only crate-private callers can supply a runtime width with N = 0.
+// Public entry points pass N itself as the width, which must be positive.
+pub(super) fn check_width<const N: usize>(width: usize) -> Result<(), ProofError> {
+    if !(1..=MAX_WIDTH).contains(&width) || (N != 0 && N != width) {
         return Err(ProofError::InvalidWidth);
     }
+    Ok(())
+}
+
+fn check_size<const N: usize>(width: usize, steps: usize) -> Result<(), ProofError> {
+    check_width::<N>(width)?;
     if steps > MAX_STEPS {
         return Err(ProofError::TooLarge);
     }
@@ -131,8 +138,12 @@ fn cover_pairs(width: usize, program: &[Step], fuel: &mut VerifyFuel) -> Result<
 /// Unmetered helper for the proposer. Only verification can turn this
 /// trace and the corresponding program into an executable plan.
 pub fn propose<const N: usize>(program: &[Step]) -> Result<Vec<Claim>, ProofError> {
-    check_size(N, program.len())?;
-    let mut wires = initial(N)?;
+    propose_width(N, program)
+}
+
+pub(crate) fn propose_width(width: usize, program: &[Step]) -> Result<Vec<Claim>, ProofError> {
+    check_size::<0>(width, program.len())?;
+    let mut wires = initial(width)?;
     let mut claims = reserved(program.len())?;
     for &step in program {
         claims.push(advance(&mut wires, step)?);
@@ -146,13 +157,13 @@ struct Coverage {
 }
 
 // Recompute every claim, including any suffix after an unconditional probe.
-fn check_claims(
+fn check_claims<const N: usize>(
     width: usize,
     program: &[Step],
     certificate: &[Claim],
     fuel: &mut VerifyFuel,
 ) -> Result<Coverage, ProofError> {
-    check_size(width, program.len().max(certificate.len()))?;
+    check_size::<N>(width, program.len().max(certificate.len()))?;
     fuel.reserve(&[width, program.len()])?;
     if program.len() != certificate.len() {
         return Err(ProofError::BadCertificate);
@@ -175,10 +186,37 @@ fn check_claims(
     })
 }
 
+// Validate the caller's slice against the verified width before reserving
+// fuel or copying any readings. Both storage paths clear their own wires.
+fn with_wires<T>(
+    width: usize,
+    input: &[u16],
+    arena: Option<&mut Arena>,
+    fuel: &mut Fuel,
+    upfront: usize,
+    execute: impl FnOnce(&mut [u16], &mut Fuel) -> Result<T, RunError>,
+) -> Result<T, RunError> {
+    if input.len() != width {
+        return Err(RunError::InvalidProgram);
+    }
+    if arena.as_ref().is_some_and(|a| a.capacity() < width) {
+        return Err(RunError::AllocationFailed);
+    }
+    fuel.reserve(upfront)?;
+    if let Some(arena) = arena {
+        let mut wires = arena.borrow_u16(input)?;
+        execute(&mut wires, fuel)
+    } else {
+        let mut wires = Scratch::copy_from(input)?;
+        execute(&mut wires, fuel)
+    }
+}
+
 /// A comparison-only network returning the exact minimum and maximum.
 /// Its fixed schedule has no early exits or final threshold test.
 #[derive(Debug)]
 pub struct Endpoints<const N: usize> {
+    width: usize,
     program: Vec<Step>,
     depth: usize,
 }
@@ -191,17 +229,27 @@ impl<const N: usize> Endpoints<N> {
         certificate: &[Claim],
         fuel: &mut VerifyFuel,
     ) -> Result<Self, ProofError> {
-        let coverage = check_claims(N, program, certificate, fuel)?;
+        Self::verify_width(N, program, certificate, fuel)
+    }
+
+    pub(crate) fn verify_width(
+        width: usize,
+        program: &[Step],
+        certificate: &[Claim],
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        let coverage = check_claims::<N>(width, program, certificate, fuel)?;
         if coverage.first_probe.is_some() {
             return Err(ProofError::BadCertificate);
         }
         if !coverage.endpoints {
             return Err(ProofError::MissingExtrema);
         }
-        let depth = comparison_depth(N, program, false)?;
+        let depth = comparison_depth(width, program, false)?;
         let mut steps = reserved(program.len())?;
         steps.extend_from_slice(program);
         Ok(Self {
+            width,
             program: steps,
             depth,
         })
@@ -212,7 +260,7 @@ impl<const N: usize> Endpoints<N> {
     }
 
     pub fn max_fuel(&self) -> usize {
-        N + self.program.len()
+        self.width + self.program.len()
     }
 
     pub fn program(&self) -> &[Step] {
@@ -220,9 +268,7 @@ impl<const N: usize> Endpoints<N> {
     }
 
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<(u16, u16), RunError> {
-        fuel.reserve(self.max_fuel())?;
-        let mut wires = Scratch::copy_from(input)?;
-        self.execute_on(&mut wires)
+        self.run_slice(input, None, fuel)
     }
 
     pub fn run_in(
@@ -231,12 +277,23 @@ impl<const N: usize> Endpoints<N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<(u16, u16), RunError> {
-        if arena.capacity() < N {
-            return Err(RunError::AllocationFailed);
-        }
-        fuel.reserve(self.max_fuel())?;
-        let mut wires = arena.borrow_u16(input)?;
-        self.execute_on(&mut wires)
+        self.run_slice(input, Some(arena), fuel)
+    }
+
+    pub(crate) fn run_slice(
+        &self,
+        input: &[u16],
+        arena: Option<&mut Arena>,
+        fuel: &mut Fuel,
+    ) -> Result<(u16, u16), RunError> {
+        with_wires(
+            self.width,
+            input,
+            arena,
+            fuel,
+            self.max_fuel(),
+            |wires, _| self.execute_on(wires),
+        )
     }
 
     fn execute_on(&self, wires: &mut [u16]) -> Result<(u16, u16), RunError> {
@@ -255,10 +312,10 @@ pub struct Checked<const N: usize, const K: u16, M> {
     mode: PhantomData<M>,
 }
 
-/// The threshold and cost mode travel with the exact program they checked.
-/// Graph nodes can use a runtime threshold without inventing a new executor.
+/// The width, threshold and cost mode travel with the exact program they checked.
 #[derive(Debug)]
 pub(crate) struct Dynamic<const N: usize> {
+    width: usize,
     threshold: u16,
     mode: CostMode,
     program: Vec<Step>,
@@ -282,12 +339,13 @@ pub fn verify<const N: usize, const K: u16, M: Mode>(
         CostMode::Adaptive
     };
     Ok(Checked {
-        checked: verify_dynamic(K, mode, program, certificate, fuel)?,
+        checked: verify_dynamic(N, K, mode, program, certificate, fuel)?,
         mode: PhantomData,
     })
 }
 
 pub(super) fn verify_dynamic<const N: usize>(
+    width: usize,
     threshold: u16,
     mode: CostMode,
     program: &[Step],
@@ -297,9 +355,9 @@ pub(super) fn verify_dynamic<const N: usize>(
     let Coverage {
         endpoints,
         first_probe,
-    } = check_claims(N, program, certificate, fuel)?;
+    } = check_claims::<N>(width, program, certificate, fuel)?;
     if threshold != 0 && !endpoints {
-        cover_pairs(N, program, fuel)?;
+        cover_pairs(width, program, fuel)?;
     }
     // Sorted input with a jump from 0 to K at the first probe's right wire
     // hits that probe. For K > 0 all-equal inputs reach the end. For K = 0
@@ -313,11 +371,12 @@ pub(super) fn verify_dynamic<const N: usize>(
         // The longest prefix is charged serially, plus the final flag test.
         max.checked_add(1).ok_or(ProofError::SizeOverflow)?
     } else {
-        comparison_depth(N, program, true)?
+        comparison_depth(width, program, true)?
     };
     let mut steps = reserved(program.len())?;
     steps.extend_from_slice(program);
     Ok(Dynamic {
+        width,
         threshold,
         mode,
         program: steps,
@@ -374,7 +433,7 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
 
     /// The shortest execution, including the initial copy of all N readings.
     pub fn min_fuel(&self) -> usize {
-        N + self.min_work()
+        self.checked.width + self.min_work()
     }
 
     /// Enough for any input. Width and step counts are bounded at verification.
@@ -387,7 +446,7 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
     /// Adaptive programs charge N up front and each subsequent step as it
     /// executes. They require public inputs.
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
-        self.checked.run(input, fuel)
+        self.checked.run_slice(input, None, fuel)
     }
 
     /// Execute using a reusable host-owned arena without touching the global
@@ -398,7 +457,7 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<bool, RunError> {
-        self.checked.run_in(input, arena, fuel)
+        self.checked.run_slice(input, Some(arena), fuel)
     }
 }
 
@@ -412,7 +471,7 @@ impl<const N: usize> Dynamic<N> {
     }
 
     pub(crate) fn max_fuel(&self) -> usize {
-        N + self.max
+        self.width + self.max
     }
 
     pub(crate) fn program(&self) -> &[Step] {
@@ -426,28 +485,24 @@ impl<const N: usize> Dynamic<N> {
     fn upfront(&self) -> usize {
         match self.mode {
             CostMode::Oblivious => self.max_fuel(),
-            CostMode::Adaptive => N,
+            CostMode::Adaptive => self.width,
         }
     }
 
-    pub(crate) fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
-        fuel.reserve(self.upfront())?;
-        let mut wires = Scratch::copy_from(input)?;
-        self.execute_on(&mut wires, fuel)
-    }
-
-    pub(crate) fn run_in(
+    pub(crate) fn run_slice(
         &self,
-        input: &[u16; N],
-        arena: &mut Arena,
+        input: &[u16],
+        arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<bool, RunError> {
-        if arena.capacity() < N {
-            return Err(RunError::AllocationFailed);
-        }
-        fuel.reserve(self.upfront())?;
-        let mut wires = arena.borrow_u16(input)?;
-        self.execute_on(&mut wires, fuel)
+        with_wires(
+            self.width,
+            input,
+            arena,
+            fuel,
+            self.upfront(),
+            |wires, fuel| self.execute_on(wires, fuel),
+        )
     }
 
     fn execute_on(&self, wires: &mut [u16], fuel: &mut Fuel) -> Result<bool, RunError> {
@@ -480,6 +535,58 @@ mod tests {
         Step::{Compare, Probe},
         *,
     };
+
+    #[test]
+    fn runtime_width_does_not_relax_static_or_absolute_limits() {
+        let mut budget = VerifyFuel::new(8);
+        assert_eq!(propose::<0>(&[]), Err(ProofError::InvalidWidth));
+        assert_eq!(
+            verify::<0, 0, crate::spread::Oblivious>(&[], &[], &mut budget).unwrap_err(),
+            ProofError::InvalidWidth
+        );
+        for width in [0, MAX_WIDTH + 1] {
+            assert_eq!(propose_width(width, &[]), Err(ProofError::InvalidWidth));
+            assert_eq!(
+                Endpoints::<0>::verify_width(width, &[], &[], &mut budget).unwrap_err(),
+                ProofError::InvalidWidth
+            );
+        }
+        assert_eq!(
+            Endpoints::<2>::verify_width(1, &[], &[], &mut budget).unwrap_err(),
+            ProofError::InvalidWidth
+        );
+        assert_eq!(budget.remaining(), 8);
+    }
+
+    #[test]
+    fn runtime_endpoints_bind_the_exact_non_power_of_two_width() {
+        let steps = [Compare(0, 1), Compare(1, 2), Compare(0, 1)];
+        let claims = propose_width(3, &steps).unwrap();
+        assert_eq!(claims, propose::<3>(&steps).unwrap());
+        let mut budget = VerifyFuel::new(12);
+        let typed = Endpoints::<3>::verify(&steps, &claims, &mut budget).unwrap();
+        let plan = Endpoints::<0>::verify_width(3, &steps, &claims, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!(plan.max_fuel(), typed.max_fuel());
+        assert_eq!(plan.depth(), typed.depth());
+        let mut fuel = Fuel::new(6);
+        let mut arena = Arena::try_new(4).unwrap();
+        assert_eq!(
+            plan.run_slice(&[5, 6], None, &mut fuel),
+            Err(RunError::InvalidProgram)
+        );
+        assert_eq!(
+            plan.run_slice(&[5, 6, 7, 8], Some(&mut arena), &mut fuel),
+            Err(RunError::InvalidProgram)
+        );
+        assert_eq!(fuel.remaining(), 6);
+        let input = [53, 64, 32];
+        assert_eq!(
+            plan.run_slice(&input, Some(&mut arena), &mut fuel),
+            typed.run(&input, &mut Fuel::new(6))
+        );
+        assert_eq!(fuel.remaining(), 0);
+    }
 
     #[test]
     fn singleton_endpoints_pay_for_the_input_without_comparisons() {

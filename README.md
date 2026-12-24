@@ -23,7 +23,7 @@ In this experiment an agent can propose a faster program. If the checker
 can prove it meets the same contract, the host can adopt it automatically.
 Changing what the contract promises remains the owner’s decision.
 
-## A standard theory for a flock of sheep
+## Signalbook, a standard theory for a flock of sheep
 
 The experiment began with a question from Australian sheep farmer and
 programmer Geoff Huntley (@GeoffreyHuntley).
@@ -44,7 +44,23 @@ can replace the entire algorithm for finding the endpoints. It cannot change
 the meaning of an endpoint, the threshold, the recipient, the fuel allowance or
 the number of posts. Those decisions belong to different parts of the system.
 
+[Signalbook](docs/signalbook.md) names the mathematical contracts a client
+can depend on. For example, `Band(gap, 10..20)` includes 10 kg and excludes
+20 kg regardless of how an optimizer computes the gap.
+
 ## Try it
+
+Check [farm.pasco](examples/farm.pasco) without a batch, then run it as the
+owner with 16 sample readings.
+
+```sh
+cargo run -- check examples/farm.pasco
+cargo run -- run examples/farm.pasco --batch 52 61 48 55 63 50 57 60 49 54 58 51 56 62 53 59
+```
+
+The owner reads 48 kg, 63 kg, a 15 kg gap and a true band test. The
+in-memory yard receives only the 10 kg flag. Use `--batch -` for standard
+input. Each invocation starts a new batch and board.
 
 The crate uses Rust 2024 and has no third-party dependencies. Run these from
 the project directory.
@@ -326,8 +342,8 @@ proves the network puts the minimum and maximum on its outer wires, so
 Deploy a checked graph with [GraphService::deploy](src/evolution/graph.rs)
 or use [PrivateGraph::deploy](src/farm/service.rs) for a sealed batch.
 The [live example](examples/live_graph.rs) builds [farm.pasco](examples/farm.pasco)
-in Rust. The source file illustrates the planned syntax. The current CLI
-accepts comparison plans.
+in Rust. The [frontend](src/frontend.rs) compiles the source to the same
+graph and checks its policy before opening a batch.
 
 ## What a client depends on
 

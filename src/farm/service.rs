@@ -10,7 +10,7 @@ use crate::proof::VerifyFuel;
 use std::collections::VecDeque;
 
 pub struct PrivateGraphService<'a, const N: usize> {
-    input: &'a WeighIn<N>,
+    input: GraphInput<'a>,
     service: GraphService<N>,
     owner: DomainId,
     yard: DomainId,
@@ -65,7 +65,7 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
     /// Build a fresh epoch using the original domains and limits. The builder's
     /// only path to the yard still checks the predicate and board identity.
     pub fn migration_graph(&self, key: &OwnerKey) -> Result<PrivateGraph<'a, N>, Rejected> {
-        if !Arc::ptr_eq(&key.0, &self.input.batch) {
+        if !Arc::ptr_eq(&key.0, self.input.batch) {
             return Err(GraphError::WrongOwner.into());
         }
         Ok(PrivateGraph {
@@ -82,8 +82,8 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
         key: &OwnerKey,
         next: PrivateGraph<'_, N>,
     ) -> Result<GraphMigrationPermit<'_, N>, Rejected> {
-        if !Arc::ptr_eq(&key.0, &self.input.batch)
-            || !Arc::ptr_eq(&next.input.batch, &self.input.batch)
+        if !Arc::ptr_eq(&key.0, self.input.batch)
+            || !Arc::ptr_eq(next.input.batch, self.input.batch)
         {
             return Err(GraphError::WrongOwner.into());
         }
@@ -91,7 +91,7 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
     }
 
     pub fn execute(&self, fuel: &mut Fuel) -> Result<PrivateServiceRun, GraphError> {
-        Ok(self.seal(self.service.run(&self.input.kg, fuel)?))
+        Ok(self.seal(self.service.execute(self.input.kg, None, fuel)?))
     }
 
     pub fn execute_in(
@@ -99,13 +99,13 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<PrivateServiceRun, GraphError> {
-        Ok(self.seal(self.service.run_in(&self.input.kg, arena, fuel)?))
+        Ok(self.seal(self.service.execute(self.input.kg, Some(arena), fuel)?))
     }
 
     fn seal(&self, values: ServiceValues) -> PrivateServiceRun {
         PrivateServiceRun {
             values,
-            batch: Arc::clone(&self.input.batch),
+            batch: Arc::clone(self.input.batch),
             review: self.service.active().output_for(&self.yard),
         }
     }

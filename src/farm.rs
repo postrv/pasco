@@ -1,5 +1,8 @@
 //! A trusted host for a private weigh-in. The guest language has no I/O.
 
+mod input;
+pub(crate) use input::GraphInput;
+pub use input::RuntimeBatch;
 mod service;
 pub use service::{PrivateGraphService, PrivateServiceRun};
 
@@ -262,7 +265,7 @@ impl PrivateGraphRun {
 /// the cost mode stays strictly `Oblivious`, and disclosure/quota ceilings
 /// are enforced per trust domain (owner vs. yard).
 pub struct PrivateGraph<'a, const N: usize> {
-    input: &'a WeighIn<N>,
+    input: GraphInput<'a>,
     graph: ContractGraph<N>,
     owner_domain: DomainId,
     yard_domain: DomainId,
@@ -349,10 +352,10 @@ impl<const N: usize> PrivateGraph<'_, N> {
     }
 
     pub fn execute(&self, fuel: &mut Fuel) -> Result<PrivateGraphRun, GraphError> {
-        let values = self.graph.run(&self.input.kg, fuel)?;
+        let values = self.graph.execute(self.input.kg, None, fuel)?;
         Ok(PrivateGraphRun {
             values,
-            batch: Arc::clone(&self.input.batch),
+            batch: Arc::clone(self.input.batch),
             review_slot: self.review_slot,
         })
     }
@@ -362,10 +365,10 @@ impl<const N: usize> PrivateGraph<'_, N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<PrivateGraphRun, GraphError> {
-        let values = self.graph.run_in(&self.input.kg, arena, fuel)?;
+        let values = self.graph.execute(self.input.kg, Some(arena), fuel)?;
         Ok(PrivateGraphRun {
             values,
-            batch: Arc::clone(&self.input.batch),
+            batch: Arc::clone(self.input.batch),
             review_slot: self.review_slot,
         })
     }
@@ -430,42 +433,19 @@ impl<const N: usize> WeighIn<N> {
         owner: &OwnerKey,
         fuel_budget: usize,
     ) -> Result<PrivateGraph<'_, N>, GraphError> {
-        if !Arc::ptr_eq(&self.batch, &owner.0) {
-            return Err(GraphError::WrongOwner);
+        let yard = match &self.batch.disclosure {
+            Disclosure::Private => None,
+            Disclosure::ReviewFlag(board) => Some((board, 1)),
+        };
+        self.input()
+            .graph(owner, N, fuel_budget, InfoClass::Extrema, yard)
+    }
+
+    pub(crate) fn input(&self) -> GraphInput<'_> {
+        GraphInput {
+            kg: self.kg.as_slice(),
+            batch: &self.batch,
         }
-        let owner_domain = DomainId::fresh();
-        let yard_domain = DomainId::fresh();
-        let yard_grant = match &self.batch.disclosure {
-            Disclosure::Private => DomainGrant {
-                domain: yard_domain.clone(),
-                max_disclosure: InfoClass::Nothing,
-                max_quota: 0,
-            },
-            Disclosure::ReviewFlag(_) => DomainGrant {
-                domain: yard_domain.clone(),
-                max_disclosure: InfoClass::of(Observation::SpreadFlag(THRESHOLD)),
-                max_quota: 1,
-            },
-        };
-        let grant = GraphGrant {
-            max_fuel: fuel_budget,
-            max_mode: CostMode::Oblivious,
-            domains: vec![
-                DomainGrant {
-                    domain: owner_domain.clone(),
-                    max_disclosure: InfoClass::Extrema,
-                    max_quota: 0,
-                },
-                yard_grant,
-            ],
-        };
-        Ok(PrivateGraph {
-            input: self,
-            graph: ContractGraph::new(grant)?,
-            owner_domain,
-            yard_domain,
-            review_slot: None,
-        })
     }
 
     /// The farm fixes both the disclosure predicate and the cost policy.

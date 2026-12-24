@@ -6,8 +6,8 @@ and shares its [ledger](../src/evolution/ledger.rs) with the selection
 service. [The private wrapper](../src/farm/service.rs) keeps the batch and
 board on the host. Run `cargo run --example live_graph` for the
 [complete trace](../examples/live_graph.rs).
-[The source example](../examples/farm.pasco) is a design fixture for
-the next milestone. There is no `.pasco` parser yet.
+The [source example](../examples/farm.pasco) now compiles through the
+[Signalbook frontend](../src/frontend.rs).
 
 ## The decision an optimizer has to make
 
@@ -65,7 +65,7 @@ first frontend, the names `owner` and `yard` denote the two existing
 means `Not(SpreadFlag(x, k))`. Reject empty or reversed bands and out-of-range
 literals. Use [Projection::output](../src/contract/projection.rs)
 to check each parent. Reuse the graph builder for fuel, mode, disclosure
-joins and quotas. A future `pasco check` can validate the symbolic roles
+joins and quotas. `pasco check` validates the symbolic roles
 and the cost of this explicit starting graph without any readings.
 Deployment must repeat the checks with the host’s actual bindings.
 
@@ -335,7 +335,7 @@ and [private batch](../tests/private_graph_service.rs) checks. Run
 Use [farm.pasco](../examples/farm.pasco) as the first positive compiler
 fixture. Require the six-node, five-slot graph above with nodes 4 and 5
 initially reading node 1. Carry source spans through lowering. The following
-are proposed diagnostics for edited copies of the fixture.
+are diagnostic expectations for edited copies of the fixture.
 
 | Edit | Where the checker should point and what it should explain |
 | --- | --- |
@@ -345,6 +345,6 @@ are proposed diagnostics for edited copies of the fixture.
 | Add a 20 kg yard flag | Show both flags and their join, `Difference`, above the 10 kg ceiling. Also report the quota conflict. |
 | Substitute `WithinRange(gap, 10)` for the yard flag | The polarity conflicts with the approved review even though the disclosure class matches. |
 
-The first frontend should report these errors before opening a batch.
+The frontend reports these errors before opening a batch.
 Process isolation, long-running proposer I/O and native code generation
 are separate milestones.

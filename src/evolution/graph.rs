@@ -148,10 +148,7 @@ impl<const N: usize> GraphService<N> {
     }
 
     pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<ServiceValues, GraphError> {
-        Ok(ServiceValues {
-            scope: Arc::clone(&self.scope),
-            values: self.active().run(input, fuel)?,
-        })
+        self.execute(input, None, fuel)
     }
 
     pub fn run_in(
@@ -160,9 +157,18 @@ impl<const N: usize> GraphService<N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<ServiceValues, GraphError> {
+        self.execute(input, Some(arena), fuel)
+    }
+
+    pub(crate) fn execute(
+        &self,
+        input: &[u16],
+        arena: Option<&mut Arena>,
+        fuel: &mut Fuel,
+    ) -> Result<ServiceValues, GraphError> {
         Ok(ServiceValues {
             scope: Arc::clone(&self.scope),
-            values: self.active().run_in(input, arena, fuel)?,
+            values: self.active().execute(input, arena, fuel)?,
         })
     }
 
@@ -189,7 +195,8 @@ impl<const N: usize> GraphService<N> {
         bytes: &[u8],
         fuel: &mut VerifyFuel,
     ) -> Result<(ContractGraph<N>, Record), Rejected> {
-        let plan = wire::decode::<N>(
+        let plan = wire::decode(
+            self.state.anchor.width(),
             bytes,
             self.head(),
             self.state.anchor.output_count(),

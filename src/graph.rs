@@ -212,33 +212,27 @@ enum ComputeKernel<const N: usize> {
 impl<const N: usize> ComputeKernel<N> {
     fn execute(
         &self,
-        input: &[u16; N],
+        input: &[u16],
         arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<Value, RunError> {
         match self {
             Self::Scan => run_extrema(input, fuel),
-            Self::Endpoints(network) => match arena {
-                Some(buf) => network.run_in(input, buf, fuel),
-                None => network.run(input, fuel),
-            }
-            .map(|(lo, hi)| Value::Extrema(lo, hi)),
-            Self::Flag(program) => match arena {
-                Some(buf) => program.run_in(input, buf, fuel),
-                None => program.run(input, fuel),
-            }
-            .map(Value::Flag),
+            Self::Endpoints(network) => network
+                .run_slice(input, arena, fuel)
+                .map(|(lo, hi)| Value::Extrema(lo, hi)),
+            Self::Flag(program) => program.run_slice(input, arena, fuel).map(Value::Flag),
         }
     }
 
-    fn properties(&self) -> (Observation, CostMode, Cost) {
+    fn properties(&self, width: usize) -> (Observation, CostMode, Cost) {
         match self {
             Self::Scan => (
                 Observation::Extrema,
                 CostMode::Oblivious,
                 Cost {
-                    work: extrema_fuel(N),
-                    depth: N.saturating_sub(1),
+                    work: extrema_fuel(width),
+                    depth: width.saturating_sub(1),
                 },
             ),
             Self::Endpoints(network) => (
@@ -316,6 +310,7 @@ impl GraphValues {
 /// root grant. Every addition checks fuel, cost mode, per-domain disclosure
 /// joins and per-domain linear quotas before mutating the graph.
 pub struct ContractGraph<const N: usize> {
+    width: usize,
     max_fuel: usize,
     max_mode: CostMode,
     used_fuel: usize,
@@ -327,7 +322,13 @@ pub struct ContractGraph<const N: usize> {
 
 impl<const N: usize> ContractGraph<N> {
     pub fn new(grant: GraphGrant) -> Result<Self, GraphError> {
-        if !(1..=MAX_WIDTH).contains(&N) {
+        Self::with_width(N, grant)
+    }
+
+    // N = 0 is reserved for internal runtime-width bindings. A real width
+    // is always required, including when an epoch is replayed or migrated.
+    pub(crate) fn with_width(width: usize, grant: GraphGrant) -> Result<Self, GraphError> {
+        if !(1..=MAX_WIDTH).contains(&width) || (N != 0 && N != width) {
             return Err(GraphError::InvalidWidth);
         }
         if grant.domains.len() > MAX_DOMAINS {
@@ -346,6 +347,7 @@ impl<const N: usize> ContractGraph<N> {
             });
         }
         Ok(Self {
+            width,
             max_fuel: grant.max_fuel,
             max_mode: grant.max_mode,
             used_fuel: 0,
@@ -368,6 +370,10 @@ impl<const N: usize> ContractGraph<N> {
             work: self.used_fuel,
             depth: self.nodes.iter().map(|node| node.level).max().unwrap_or(0),
         }
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     pub fn fuel_limit(&self) -> usize {
@@ -426,7 +432,7 @@ impl<const N: usize> ContractGraph<N> {
         if self.nodes.len() >= MAX_NODES {
             return Err(GraphError::TooManyNodes);
         }
-        let (obs, mode, cost) = kernel.properties();
+        let (obs, mode, cost) = kernel.properties(self.width);
         if !self.max_mode.admits(mode) {
             return Err(GraphError::CostMode);
         }
@@ -550,18 +556,24 @@ impl<const N: usize> ContractGraph<N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<GraphValues, GraphError> {
-        if arena.capacity() < N {
-            return Err(GraphError::Execution(RunError::AllocationFailed));
-        }
         self.execute(input, Some(arena), fuel)
     }
 
-    fn execute(
+    pub(crate) fn execute(
         &self,
-        input: &[u16; N],
+        input: &[u16],
         mut arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<GraphValues, GraphError> {
+        if input.len() != self.width {
+            return Err(GraphError::InvalidWidth);
+        }
+        if arena
+            .as_ref()
+            .is_some_and(|buf| buf.capacity() < self.width)
+        {
+            return Err(GraphError::Execution(RunError::AllocationFailed));
+        }
         // For oblivious graphs, verify the full fuel budget before reading
         // any input so a partial-graph refusal cannot leak intermediate state.
         let mut inner_fuel = if self.actual_mode == CostMode::Oblivious {

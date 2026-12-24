@@ -8,13 +8,17 @@
     )
 )]
 
+mod cli;
+
 use std::{env, process::ExitCode};
 
 use pasco::farm::{Disclosure, Noticeboard, WeighIn};
 use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 
 const BASELINE: &str = "01 12 23 01 12 01";
-const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]";
+const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
+       pasco check FILE.pasco
+       pasco run FILE.pasco --batch WEIGHTS...  (or --batch - for stdin)";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
     verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")
@@ -114,7 +118,7 @@ fn weigh_in(endpoints: &Verified<Extrema4>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn cli(args: &[String]) -> Result<(), &'static str> {
+fn legacy(args: &[String]) -> Result<(), &'static str> {
     match args {
         [] => demo(10_000)?,
         [cmd] if cmd == "--help" || cmd == "-h" => println!("{USAGE}"),
@@ -135,12 +139,22 @@ fn cli(args: &[String]) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn cli(args: &[String]) -> Result<(), String> {
+    match args {
+        [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
+        [cmd, path, flag, weights @ ..] if cmd == "run" && flag == "--batch" => {
+            cli::run(path, weights)
+        }
+        _ => legacy(args).map_err(String::from),
+    }
+}
+
 fn main() -> ExitCode {
     let args = env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 arguments."))
         .collect::<Result<Vec<_>, _>>();
-    match args.and_then(|args| cli(&args)) {
+    match args.map_err(String::from).and_then(|args| cli(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");

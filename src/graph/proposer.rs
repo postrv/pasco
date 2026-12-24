@@ -60,7 +60,7 @@ pub fn propose<const N: usize>(
     strategy: Strategy,
 ) -> Result<Option<GraphPlan>, ProofError> {
     // Check all indices and bound the public plan before copying it.
-    plan.encoded_len::<N>()?;
+    plan.encoded_len(N)?;
     let mut next = plan.clone();
     match strategy {
         Strategy::Prune => (),
@@ -109,7 +109,7 @@ pub fn propose<const N: usize>(
     if next == *plan || next.nodes.len() > MAX_NODES {
         return Ok(None);
     }
-    next.encoded_len::<N>()?;
+    next.encoded_len(N)?;
     Ok(Some(next))
 }
 
@@ -172,7 +172,7 @@ fn compact<const N: usize>(plan: GraphPlan, share: bool) -> Result<GraphPlan, Pr
             }
             Flag { frame } if share => Project {
                 parent: 0,
-                projection: Threshold(spread_threshold::<N>(&frame)?),
+                projection: Threshold(spread_threshold(N, &frame)?),
             },
             Project { parent, projection } => Project {
                 parent: map.get(parent).copied().flatten().ok_or(InvalidFrame)?,

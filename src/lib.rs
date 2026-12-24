@@ -26,12 +26,18 @@ pub mod contract;
 pub mod digest;
 pub mod evolution;
 pub mod farm;
+pub mod frontend;
 pub mod graph;
 pub mod memory;
 mod orders;
 mod plan;
 pub mod proof;
 mod search;
+/// Signalbook is Pasco’s standard theory of observations and projections.
+pub mod signalbook {
+    pub use crate::contract::{Observation, Projection, Scalar, Value};
+}
+
 pub mod spread;
 pub mod tags;
 mod theory;

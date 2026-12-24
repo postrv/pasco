@@ -5,8 +5,8 @@ use super::wire::{GraphHead, GraphNode, GraphPlan, MAX_FRAME};
 use super::*;
 use crate::digest::Digest;
 use crate::evolution::{GraphPolicy, Rejected};
-use crate::proof::wire::{encode_dynamic, verify_dynamic};
-use crate::proof::{ProofError, VerifyFuel, spread::propose};
+use crate::proof::wire::{encode_dynamic_width, verify_dynamic_width};
+use crate::proof::{ProofError, VerifyFuel, spread::propose_width};
 
 impl From<ProofError> for Rejected {
     fn from(err: ProofError) -> Self {
@@ -24,15 +24,19 @@ impl<const N: usize> ContractGraph<N> {
     pub(crate) fn empty_copy(&self) -> Result<Self, Rejected> {
         let mut domains = reserved(self.domains.len())?;
         domains.extend(self.domains.iter().map(|state| state.grant.clone()));
-        Ok(Self::new(GraphGrant {
-            max_fuel: self.max_fuel,
-            max_mode: self.max_mode,
-            domains,
-        })?)
+        Ok(Self::with_width(
+            self.width,
+            GraphGrant {
+                max_fuel: self.max_fuel,
+                max_mode: self.max_mode,
+                domains,
+            },
+        )?)
     }
 
     pub(crate) fn same_grant(&self, other: &Self) -> bool {
-        self.max_fuel == other.max_fuel
+        self.width == other.width
+            && self.max_fuel == other.max_fuel
             && self.max_mode == other.max_mode
             && self
                 .domains
@@ -73,11 +77,11 @@ impl<const N: usize> ContractGraph<N> {
                 GraphNode::Project { parent, projection } => {
                     next.project(NodeId(parent), projection)?
                 }
-                GraphNode::Endpoints { program, claims } => {
-                    next.add_endpoints(Endpoints::verify(&program, &claims, fuel)?)?
-                }
+                GraphNode::Endpoints { program, claims } => next.add_endpoints(
+                    Endpoints::verify_width(self.width, &program, &claims, fuel)?,
+                )?,
                 GraphNode::Flag { frame } => {
-                    let flag = verify_dynamic::<N>(&frame, mode, fuel)?;
+                    let flag = verify_dynamic_width::<N>(self.width, &frame, mode, fuel)?;
                     next.add_compute(ComputeKernel::Flag(flag))?
                 }
             };
@@ -126,13 +130,17 @@ impl<const N: usize> ContractGraph<N> {
                     program.extend_from_slice(steps);
                     GraphNode::Endpoints {
                         program,
-                        claims: propose::<N>(steps)?,
+                        claims: propose_width(self.width, steps)?,
                     }
                 }
                 NodeKind::Compute(ComputeKernel::Flag(flag)) => {
                     let steps = flag.program();
-                    let frame =
-                        encode_dynamic::<N>(flag.threshold(), steps, &propose::<N>(steps)?)?;
+                    let frame = encode_dynamic_width(
+                        self.width,
+                        flag.threshold(),
+                        steps,
+                        &propose_width(self.width, steps)?,
+                    )?;
                     nested_bytes = nested_bytes
                         .checked_add(frame.len())
                         .ok_or(ProofError::TooLarge)?;
@@ -155,10 +163,13 @@ impl<const N: usize> ContractGraph<N> {
     /// policy. Observations follow uniquely from the checked producers. Farm
     /// domains 0 and 1 denote the owner and yard, respectively.
     pub(crate) fn snapshot(&self, policy: GraphPolicy, farm: bool) -> Result<Vec<u8>, ProofError> {
-        let plan = self.public_plan()?.encode::<N>(GraphHead {
-            revision: 0,
-            digest: Digest::ZERO,
-        })?;
+        let plan = self.public_plan()?.encode_width(
+            self.width,
+            GraphHead {
+                revision: 0,
+                digest: Digest::ZERO,
+            },
+        )?;
         // Fixed part, then <=14 bytes per domain, one mode per node and
         // nine bytes per binding. All counts are capped by the graph builder.
         let mut bytes = reserved(
