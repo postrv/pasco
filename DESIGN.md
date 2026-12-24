@@ -692,6 +692,13 @@ heap allocations; a single fused `SpreadFlag(10)` graph drops to **38 fuel**;
 and two separately fused spread roots (`38 + 38 = 76`) are rejected by the
 46-fuel grant, showing when sharing beats fusion.
 
+## Proposed next step
+
+[Milestone 7](docs/milestone-7.md) specifies how a live graph could accept
+a replacement while preserving each output and its authority. It includes
+a worked lowering of [farm.pasco](examples/farm.pasco) and acceptance tests
+for a future Rust implementation.
+
 ## Trust boundary and open decisions
 
 - The parser, interpreters, tag normalization, rank reduction, rewrite

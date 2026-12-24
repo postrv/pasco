@@ -299,6 +299,18 @@ single sheep is weighed. Meanwhile [ProofService::deploy_compact](src/evolution/
 commits every revision into a fixed 134-byte SHA-256 hash chain, lifting
 the 8 KiB proof ceiling without bloating hot ledger memory.
 
+## Can a live graph change without changing its clients?
+
+The [Milestone 7 proposal](docs/milestone-7.md) starts with a farm that
+needs four private results and one public flag. Computing the flag alone
+costs 38 fuel. The owner still needs the endpoints, so adding that faster
+flag to the shared scan would cost 84 fuel. A different rewrite can shorten
+the dependency chain while keeping all five results within 46 fuel.
+
+[farm.pasco](examples/farm.pasco) sketches the proposed source language.
+The current CLI accepts comparison plans. To run the existing Rust graph
+experiment, use `cargo run --example graph`.
+
 ## What a client depends on
 
 The [theory](src/theory.rs) defines the values a client may observe, the laws

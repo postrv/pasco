@@ -1,0 +1,21 @@
+service YardWeighIn<16> {
+    grant {
+        fuel <= 46
+        cost oblivious
+        domain owner { observe Extrema; quota 0 }
+        domain yard  { observe SpreadFlag(10); quota 1 }
+    }
+
+    graph {
+        root = Extrema(batch)
+        gap = Diff(root)
+        emit owner <- Min(root), Max(root), gap, Band(gap, 10..20)
+        emit yard  <- SpreadFlag(gap, 10)
+    }
+
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 2000
+    }
+}
