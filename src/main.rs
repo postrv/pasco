@@ -10,11 +10,11 @@
 
 use std::{env, process::ExitCode};
 
-use newlang::farm::{Disclosure, Noticeboard, WeighIn};
-use newlang::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
+use pasco::farm::{Disclosure, Noticeboard, WeighIn};
+use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 
 const BASELINE: &str = "01 12 23 01 12 01";
-const USAGE: &str = "Usage: newlang [search MAX_CHECKS | check PLAN | propose PLAN]";
+const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
     verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")

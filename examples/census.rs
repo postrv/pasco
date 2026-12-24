@@ -1,5 +1,5 @@
 //! At exactly three comparisons, which tie policies permit a two-layer network?
-use newlang::tags::{Checked, MinSheepIndependent, Selector, verify};
+use pasco::tags::{Checked, MinSheepIndependent, Selector, verify};
 
 const GATES: [&str; 6] = ["01", "02", "03", "12", "13", "23"];
 const N: usize = GATES.len();

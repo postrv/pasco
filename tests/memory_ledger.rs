@@ -1,15 +1,15 @@
-use newlang::digest::{Digest, sha256};
-use newlang::evolution::{
+use pasco::digest::{Digest, sha256};
+use pasco::evolution::{
     COMPACT_RECORD_BYTES, CostImprovement, Declined, ProofLimits, ProofService, Rejected,
 };
-use newlang::farm::{Disclosure, PrivateFlock, WeighIn};
-use newlang::memory::INLINE_WIRES;
-use newlang::proof::spread::{Step::Compare, propose, verify as verify_spread};
-use newlang::proof::wire::{encode_lemma, encode_upgrade};
-use newlang::proof::{CertifiedLemma, Merge, ProofError, Rewrite, RunError, VerifyFuel};
-use newlang::spread::Oblivious;
-use newlang::tags::{Flock, MinSheepIndependent, Sheep, Tag};
-use newlang::{Arena, Fuel};
+use pasco::farm::{Disclosure, PrivateFlock, WeighIn};
+use pasco::memory::INLINE_WIRES;
+use pasco::proof::spread::{Step::Compare, propose, verify as verify_spread};
+use pasco::proof::wire::{encode_lemma, encode_upgrade};
+use pasco::proof::{CertifiedLemma, Merge, ProofError, Rewrite, RunError, VerifyFuel};
+use pasco::spread::Oblivious;
+use pasco::tags::{Flock, MinSheepIndependent, Sheep, Tag};
+use pasco::{Arena, Fuel};
 
 const SCAN4: [Merge; 3] = [Merge(0, 1), Merge(0, 2), Merge(0, 3)];
 const TREE4: [Merge; 3] = [Merge(0, 1), Merge(2, 3), Merge(0, 2)];

@@ -1,15 +1,15 @@
 //! Proposer code lives outside the checker. Only the schedules and proof data
 //! cross into the host.
-use newlang::Fuel;
-use newlang::evolution::{Cost, CostImprovement, Declined, ProofService, Rejected};
-use newlang::proof::spread::{
+use pasco::Fuel;
+use pasco::evolution::{Cost, CostImprovement, Declined, ProofService, Rejected};
+use pasco::proof::spread::{
     Step::{Compare, Probe},
     propose, verify,
 };
-use newlang::proof::wire::encode_upgrade;
-use newlang::proof::{Merge, ProofError, Rewrite, Selection, VerifyFuel};
-use newlang::spread::{Adaptive, Oblivious};
-use newlang::tags::{Flock, MinSheepIndependent, MinWeight, Sheep, Tag};
+use pasco::proof::wire::encode_upgrade;
+use pasco::proof::{Merge, ProofError, Rewrite, Selection, VerifyFuel};
+use pasco::spread::{Adaptive, Oblivious};
+use pasco::tags::{Flock, MinSheepIndependent, MinWeight, Sheep, Tag};
 
 const N: usize = 16;
 

@@ -1,7 +1,7 @@
 //! Run with `cargo run --example evolution`.
-use newlang::Fuel;
-use newlang::evolution::{And, CostImprovement, ExactObservational, Refusal, Rejected, Service};
-use newlang::tags::{Flock, MinSheepIndependent, Sheep, Tag};
+use pasco::Fuel;
+use pasco::evolution::{And, CostImprovement, ExactObservational, Refusal, Rejected, Service};
+use pasco::tags::{Flock, MinSheepIndependent, Sheep, Tag};
 
 fn main() {
     let scan = "01 02 03".parse().unwrap();

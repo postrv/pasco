@@ -1,7 +1,7 @@
-use newlang::evolution::{Action, CostImprovement, Declined, ProofService, Rejected};
-use newlang::proof::wire::{encode_lemma, encode_upgrade};
-use newlang::proof::{CertifiedLemma, Merge, ProofError, Rewrite::*, Selection, VerifyFuel};
-use newlang::tags::{MinSheepIndependent as Tagged, MinWeight};
+use pasco::evolution::{Action, CostImprovement, Declined, ProofService, Rejected};
+use pasco::proof::wire::{encode_lemma, encode_upgrade};
+use pasco::proof::{CertifiedLemma, Merge, ProofError, Rewrite::*, Selection, VerifyFuel};
+use pasco::tags::{MinSheepIndependent as Tagged, MinWeight};
 
 const SCAN: [Merge; 3] = [Merge(0, 1), Merge(0, 2), Merge(0, 3)];
 const TREE: [Merge; 3] = [Merge(0, 1), Merge(2, 3), Merge(0, 2)];

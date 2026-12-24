@@ -1,6 +1,6 @@
-use newlang::farm::{Denied, Disclosure, Noticeboard, WeighIn};
-use newlang::spread::{Adaptive, Checked, Oblivious, Program, verify};
-use newlang::{Extrema4, Fuel, Values};
+use pasco::farm::{Denied, Disclosure, Noticeboard, WeighIn};
+use pasco::spread::{Adaptive, Checked, Oblivious, Program, verify};
+use pasco::{Extrema4, Fuel, Values};
 
 const EARLY: Values = [50, 60, 55, 55];
 const LATE: Values = [55, 55, 50, 60];
@@ -71,7 +71,7 @@ fn fixed_review() -> Checked<Oblivious> {
 
 #[test]
 fn only_the_matching_owner_can_read_a_private_result() {
-    let extrema = newlang::verify::<Extrema4>(&EXTREMA.parse().unwrap()).unwrap();
+    let extrema = pasco::verify::<Extrema4>(&EXTREMA.parse().unwrap()).unwrap();
     let (batch, owner) = WeighIn::owned(EARLY, Disclosure::Private);
     let (_, stranger) = WeighIn::owned(EARLY, Disclosure::Private);
     let mut fuel = Fuel::new(8);
@@ -89,7 +89,7 @@ fn only_the_matching_owner_can_read_a_private_result() {
 
 #[test]
 fn one_batch_shares_one_release_across_all_results_even_for_false() {
-    use newlang::proof::{
+    use pasco::proof::{
         VerifyFuel,
         spread::{self, Step::Compare},
     };
@@ -97,7 +97,7 @@ fn one_batch_shares_one_release_across_all_results_even_for_false() {
     let claims = spread::propose::<4>(&steps).unwrap();
     let certified =
         spread::verify::<4, 10, Oblivious>(&steps, &claims, &mut VerifyFuel::new(8)).unwrap();
-    let extrema = newlang::verify::<Extrema4>(&EXTREMA.parse().unwrap()).unwrap();
+    let extrema = pasco::verify::<Extrema4>(&EXTREMA.parse().unwrap()).unwrap();
     let fixed = fixed_review();
     for (values, expected) in [(EARLY, true), ([50, 59, 55, 55], false)] {
         for review_first in [true, false] {

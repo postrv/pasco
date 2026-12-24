@@ -1,19 +1,19 @@
 //! Certify an eight-wire rewrite once, then use it in four locations.
 //! Both the inline proof and the compressed proof go through byte ingress.
-use newlang::Fuel;
-use newlang::evolution::{CostImprovement, ProofService};
-use newlang::proof::spread::{
+use pasco::Fuel;
+use pasco::evolution::{CostImprovement, ProofService};
+use pasco::proof::spread::{
     Step::{Compare, Probe},
     propose, verify,
 };
-use newlang::proof::wire::{encode_lemma, encode_upgrade};
-use newlang::proof::{
+use pasco::proof::wire::{encode_lemma, encode_upgrade};
+use pasco::proof::{
     CertifiedLemma, Merge,
     Rewrite::{self, ApplyLemma, AssocRight, CommuteDisjoint},
     VerifyFuel,
 };
-use newlang::spread::Adaptive;
-use newlang::tags::{Flock, MinSheepIndependent, Sheep, Tag};
+use pasco::spread::Adaptive;
+use pasco::tags::{Flock, MinSheepIndependent, Sheep, Tag};
 
 type Service = ProofService<MinSheepIndependent, 32>;
 

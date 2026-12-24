@@ -1,17 +1,17 @@
 //! A private 16-sheep grant, two derived views and one direct replacement.
-use newlang::Fuel;
-use newlang::contract::{
+use pasco::Fuel;
+use pasco::contract::{
     ContractSpec, CostMode, DeriveError, Effects,
     Observation::{MinWeight, SpreadFlag},
     Projection, Value,
 };
-use newlang::farm::{Noticeboard, WeighIn};
-use newlang::proof::{
+use pasco::farm::{Noticeboard, WeighIn};
+use pasco::proof::{
     VerifyFuel,
     spread::{Step::Compare, propose},
     wire::{encode_spread, verify_spread},
 };
-use newlang::spread::Oblivious;
+use pasco::spread::Oblivious;
 
 fn main() {
     let mut yard = Noticeboard::default();

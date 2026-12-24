@@ -10,9 +10,9 @@ use std::marker::PhantomData;
 /// The observation is part of both the Rust type and the canonical bytes.
 ///
 /// ```compile_fail,E0308
-/// use newlang::evolution::ProofService;
-/// use newlang::proof::CertifiedLemma;
-/// use newlang::tags::{MinWeight, MinSheepIndependent};
+/// use pasco::evolution::ProofService;
+/// use pasco::proof::CertifiedLemma;
+/// use pasco::tags::{MinWeight, MinSheepIndependent};
 /// fn mix(service: &mut ProofService<MinSheepIndependent, 16>, rule: CertifiedLemma<MinWeight>) {
 ///     service.register_lemma(rule).unwrap();
 /// }

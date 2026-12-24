@@ -1,4 +1,39 @@
-# A standard theory for a flock of sheep
+# Pasco
+
+**Fixed intent. Freedom of execution.**
+
+Pasco is a Rust experiment in letting an agent replace an algorithm while the
+host enforces the contract, the execution budget and the rules for sharing
+the result.
+
+## Why Pasco?
+
+At Trafalgar in 1805, Nelson wanted to signal “England confides that every
+man will do his duty.” He was in a hurry. As [Lieutenant John Pasco
+recalled](https://www.rnars.org.uk/documents/Communicator/The%20Communicator%20Summer%201953.pdf#page=23),
+*confides* would have to be spelt out letter by letter. *Expects* already
+had a code in the fleet’s signal book. Pasco suggested the change. Nelson
+approved it.
+
+That last step matters. The two words carry different shades of meaning.
+Pasco knew how to send the signal faster. Nelson had to decide whether it
+still said what he meant.
+
+In this experiment an agent can propose a faster program. If the checker
+can prove it meets the same contract, the host can adopt it automatically.
+Changing what the contract promises remains the owner’s decision.
+
+## A standard theory for a flock of sheep
+
+The experiment began with a question from Australian sheep farmer and
+programmer Geoff Huntley (@GeoffreyHuntley).
+
+> What if a programming language shipped a standard theory instead of a
+> standard library?
+
+Huntley’s second idea was that an agent could keep getting smarter and more
+efficient without gaining permission to spend more, reveal more or take new
+actions in the world.
 
 Suppose a farm weighs four sheep. A private application needs the lightest and
 heaviest weights. The yard may learn just one fact about an approved batch.
@@ -93,7 +128,7 @@ accepts only a program whose cost is independent of the readings. The
 reduction covers all four-weight inputs.
 
 ```rust
-use newlang::{Fuel, farm::{Disclosure, WeighIn}, spread::{Oblivious, verify}};
+use pasco::{Fuel, farm::{Disclosure, WeighIn}, spread::{Oblivious, verify}};
 
 let fixed = verify::<Oblivious>(&"01 23 02 13".parse().unwrap()).unwrap();
 let (batch, owner) = WeighIn::owned([50, 60, 55, 55], Disclosure::Private);
@@ -139,9 +174,9 @@ header before allocating a body. The owner can inspect refusals and
 commit migrations, or separately delegate a single rollback.
 
 ```rust
-use newlang::evolution::{CostImprovement, Declined, ProofService};
-use newlang::proof::{Merge, Rewrite, VerifyFuel, wire::encode_upgrade};
-use newlang::tags::MinSheepIndependent;
+use pasco::evolution::{CostImprovement, Declined, ProofService};
+use pasco::proof::{Merge, Rewrite, VerifyFuel, wire::encode_upgrade};
+use pasco::tags::MinSheepIndependent;
 
 let mut fuel = VerifyFuel::new(200);
 let scan = [Merge(0, 1), Merge(0, 2), Merge(0, 3)];
@@ -217,9 +252,9 @@ fuel from **46 to 38**. The same batch, destination and single release
 allowance apply before and after replacement.
 
 ```rust
-use newlang::contract::{ContractSpec, Effects, Observation, Projection, Value};
-use newlang::farm::{Noticeboard, WeighIn};
-use newlang::Fuel;
+use pasco::contract::{ContractSpec, Effects, Observation, Projection, Value};
+use pasco::farm::{Noticeboard, WeighIn};
+use pasco::Fuel;
 
 let mut yard = Noticeboard::default();
 let (batch, owner) = WeighIn::owned([48, 51, 56, 58], yard.disclosure());
@@ -280,7 +315,7 @@ trusted Rust conversion from `Verified<Sort4>` to `Verified<Extrema4>`.
 Going the other way requires checking the stronger claim.
 
 ```rust
-use newlang::{Extrema4, Fuel, Sort4, Verified, verify};
+use pasco::{Extrema4, Fuel, Sort4, Verified, verify};
 
 let plan = "01 12 23 01 12 01".parse().unwrap();
 let sorted = verify::<Sort4>(&plan).unwrap();

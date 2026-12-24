@@ -1,8 +1,8 @@
-use newlang::Fuel;
-use newlang::evolution::{
+use pasco::Fuel;
+use pasco::evolution::{
     And, AnyVerified, CostImprovement, ExactObservational, MaxWorkGrowth, Rejected, Service,
 };
-use newlang::tags::{Flock, MinSheepIndependent, Selector, Sheep, Tag};
+use pasco::tags::{Flock, MinSheepIndependent, Selector, Sheep, Tag};
 
 fn selector(source: &str) -> Selector {
     source.parse().unwrap()
@@ -123,7 +123,7 @@ fn a_per_step_allowance_can_accumulate_beyond_the_anchor_limit() {
 
 #[test]
 fn pareto_requires_a_strict_gain_and_no_regression() {
-    use newlang::evolution::Cost;
+    use pasco::evolution::Cost;
     let old = Cost { work: 4, depth: 3 };
     let shallower = Cost { work: 4, depth: 2 };
     let cheaper = Cost { work: 3, depth: 3 };

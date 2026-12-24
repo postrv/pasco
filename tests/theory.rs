@@ -1,4 +1,4 @@
-use newlang::{Counterexample, Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
+use pasco::{Counterexample, Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 
 fn baseline() -> Verified<Sort4> {
     verify(&"01 12 23 01 12 01".parse().unwrap()).unwrap()

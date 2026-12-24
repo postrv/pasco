@@ -435,14 +435,14 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
 /// A single-use recovery capability with no migration or registration API.
 ///
 /// ```compile_fail,E0599
-/// use newlang::{evolution::RollbackHandle, proof::CertifiedLemma, tags::MinWeight};
+/// use pasco::{evolution::RollbackHandle, proof::CertifiedLemma, tags::MinWeight};
 /// fn add(mut h: RollbackHandle<'_, MinWeight, 4>, lemma: CertifiedLemma<MinWeight>) {
 ///     h.register_lemma(lemma).unwrap();
 /// }
 /// ```
 ///
 /// ```compile_fail,E0599
-/// use newlang::{evolution::RollbackHandle, proof::VerifyFuel, tags::MinWeight};
+/// use pasco::{evolution::RollbackHandle, proof::VerifyFuel, tags::MinWeight};
 /// fn migrate(mut h: RollbackHandle<'_, MinWeight, 4>, fuel: &mut VerifyFuel) {
 ///     h.authorize_migration(&[], fuel).unwrap().commit();
 /// }
@@ -475,7 +475,7 @@ impl<C, const N: usize> ProofMigrationPermit<'_, C, N> {
 /// balance, history, policy diagnostics, migration or rollback capabilities.
 ///
 /// ```compile_fail
-/// use newlang::{evolution::ProofAutoUpgrade, tags::MinSheepIndependent};
+/// use pasco::{evolution::ProofAutoUpgrade, tags::MinSheepIndependent};
 /// fn bypass(mut handle: ProofAutoUpgrade<'_, MinSheepIndependent, 16>) {
 ///     handle.rollback().unwrap();
 /// }

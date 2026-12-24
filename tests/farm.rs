@@ -1,8 +1,8 @@
-use newlang::evolution::{CostImprovement, ProofService};
-use newlang::farm::{Denied, Disclosure, Noticeboard, PrivateFlock, WeighIn};
-use newlang::proof::{MAX_WIDTH, Merge, ProofError, VerifyFuel};
-use newlang::tags::{Flock, MinSheepIndependent, Sheep, Tag};
-use newlang::{Extrema4, Fuel, OutOfFuel, Verified, verify};
+use pasco::evolution::{CostImprovement, ProofService};
+use pasco::farm::{Denied, Disclosure, Noticeboard, PrivateFlock, WeighIn};
+use pasco::proof::{MAX_WIDTH, Merge, ProofError, VerifyFuel};
+use pasco::tags::{Flock, MinSheepIndependent, Sheep, Tag};
+use pasco::{Extrema4, Fuel, OutOfFuel, Verified, verify};
 
 fn extrema(gates: &str) -> Verified<Extrema4> {
     verify(&gates.parse().unwrap()).unwrap()

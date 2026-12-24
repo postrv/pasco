@@ -1,8 +1,8 @@
-use newlang::tags::{
+use pasco::tags::{
     Checked, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Selector,
     Sheep, Tag, Violation, verify,
 };
-use newlang::{Fuel, Values};
+use pasco::{Fuel, Values};
 
 fn flock(weights: Values) -> Flock {
     Flock::try_from(std::array::from_fn(|i| Sheep {

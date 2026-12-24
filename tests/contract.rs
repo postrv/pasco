@@ -1,19 +1,19 @@
-use newlang::Fuel;
-use newlang::contract::{
+use pasco::Fuel;
+use pasco::contract::{
     Contract, ContractSpec,
     CostMode::{Adaptive, Oblivious},
     DeriveError as E, Effects, MAX_PROJECTIONS, Observation as O, Projection as P,
     Scalar::{Diff, Min},
     Value,
 };
-use newlang::farm::Noticeboard;
-use newlang::proof::VerifyFuel;
-use newlang::proof::spread::{
+use pasco::farm::Noticeboard;
+use pasco::proof::VerifyFuel;
+use pasco::proof::spread::{
     Checked,
     Step::{Compare, Probe},
     propose, verify,
 };
-use newlang::spread;
+use pasco::spread;
 
 fn fixed(obs: O) -> ContractSpec {
     ContractSpec {

@@ -1,17 +1,17 @@
-use newlang::contract::{CostMode, Observation, Projection, Scalar, Value};
-use newlang::farm::{Denied, Disclosure, Noticeboard, WeighIn};
-use newlang::graph::{
+use pasco::contract::{CostMode, Observation, Projection, Scalar, Value};
+use pasco::farm::{Denied, Disclosure, Noticeboard, WeighIn};
+use pasco::graph::{
     ContractGraph, DiffAtom, DomainGrant, DomainId, GraphError, GraphGrant, InfoClass,
 };
-use newlang::proof::VerifyFuel;
-use newlang::proof::spread::{
+use pasco::proof::VerifyFuel;
+use pasco::proof::spread::{
     Step::{Compare, Probe},
     propose, verify as verify_spread,
 };
-use newlang::spread::{Adaptive, Oblivious};
-use newlang::{Arena, Fuel};
+use pasco::spread::{Adaptive, Oblivious};
+use pasco::{Arena, Fuel};
 
-fn fixed_spread_16() -> Vec<newlang::proof::spread::Step> {
+fn fixed_spread_16() -> Vec<pasco::proof::spread::Step> {
     (0..16)
         .step_by(2)
         .map(|i| Compare(i, i + 1))

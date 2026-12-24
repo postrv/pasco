@@ -1,7 +1,7 @@
 //! Run with `cargo run --example tags` or append `-- 'your selector'`.
 
-use newlang::Fuel;
-use newlang::tags::{
+use pasco::Fuel;
+use pasco::tags::{
     Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Selector, Sheep, Tag,
     Violation, verify,
 };

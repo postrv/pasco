@@ -241,7 +241,7 @@ impl<P, E, A> Deployment<P, E, A> {
 /// A proposer cannot authorize an epoch change through this handle.
 ///
 /// ```compile_fail
-/// use newlang::{evolution::{AnyVerified, AutoUpgrade}, tags::{MinWeight, Selector}};
+/// use pasco::{evolution::{AnyVerified, AutoUpgrade}, tags::{MinWeight, Selector}};
 /// fn bypass(mut handle: AutoUpgrade<'_, MinWeight, AnyVerified>, plan: &Selector) {
 ///     handle.authorize_migration(plan).unwrap().commit();
 /// }
@@ -255,7 +255,7 @@ impl<C: Contract, E: Evolution<C>, A: Evolution<C>> AutoUpgrade<'_, C, E, A> {
 }
 
 /// ```compile_fail
-/// use newlang::{evolution::{AnyVerified, MigrationPermit}, tags::MinWeight};
+/// use pasco::{evolution::{AnyVerified, MigrationPermit}, tags::MinWeight};
 /// fn repeat(permit: MigrationPermit<'_, MinWeight, AnyVerified>) {
 ///     permit.commit();
 ///     permit.commit();

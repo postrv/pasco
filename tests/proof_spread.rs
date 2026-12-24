@@ -1,11 +1,11 @@
-use newlang::proof::spread::{
+use pasco::proof::spread::{
     Claim,
     Step::{Compare, Probe},
     propose, verify,
 };
-use newlang::proof::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel};
-use newlang::spread::{Adaptive, Oblivious};
-use newlang::{Fuel, OutOfFuel};
+use pasco::proof::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel};
+use pasco::spread::{Adaptive, Oblivious};
+use pasco::{Fuel, OutOfFuel};
 
 #[test]
 fn local_claims_and_final_coverage_are_both_required() {
@@ -220,7 +220,7 @@ fn extrema_in_separate_halves_need_a_cross_probe_and_a_second_charge() {
     assert_eq!(budget.remaining(), 0);
 }
 
-fn extrema16() -> Vec<newlang::proof::spread::Step> {
+fn extrema16() -> Vec<pasco::proof::spread::Step> {
     (1..16)
         .map(|i| Compare(0, i))
         .chain((1..15).map(|i| Compare(i, 15)))
@@ -254,7 +254,7 @@ fn sixteen_wires_charge_independent_checker_and_execution_budgets() {
 
 #[test]
 fn a_symbolic_proof_grants_no_read_or_publication_authority() {
-    use newlang::farm::{Denied, Disclosure, Noticeboard, WeighIn};
+    use pasco::farm::{Denied, Disclosure, Noticeboard, WeighIn};
 
     let steps = extrema16();
     let claims = propose::<16>(&steps).unwrap();

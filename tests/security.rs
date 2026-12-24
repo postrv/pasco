@@ -1,13 +1,13 @@
 //! Host policy and canonical-format conformance tests using synthetic data.
-use newlang::Fuel;
-use newlang::evolution::{Action, CostImprovement, Declined, MAX_RECORDS, ProofService, Rejected};
-use newlang::proof::spread::{Step::Compare, propose};
-use newlang::proof::wire::{MAX_FRAME, encode_spread, encode_upgrade, verify_spread};
-use newlang::proof::{
+use pasco::Fuel;
+use pasco::evolution::{Action, CostImprovement, Declined, MAX_RECORDS, ProofService, Rejected};
+use pasco::proof::spread::{Step::Compare, propose};
+use pasco::proof::wire::{MAX_FRAME, encode_spread, encode_upgrade, verify_spread};
+use pasco::proof::{
     MAX_REWRITES, MAX_STEPS, MAX_WIDTH, Merge, ProofError, Rewrite, Selection, VerifyFuel,
 };
-use newlang::spread::Oblivious;
-use newlang::tags::{MinSheepIndependent, MinWeight};
+use pasco::spread::Oblivious;
+use pasco::tags::{MinSheepIndependent, MinWeight};
 
 type Host = ProofService<MinSheepIndependent, 4>;
 const SCAN: [Merge; 3] = [Merge(0, 1), Merge(0, 2), Merge(0, 3)];
@@ -212,7 +212,7 @@ fn a_full_history_preserves_the_last_committed_state() {
 
 #[test]
 fn the_host_declines_mismatched_headers_before_body_charges() {
-    use newlang::evolution::ProofLimits;
+    use pasco::evolution::ProofLimits;
     let limits = ProofLimits {
         max_proof_bytes: 2,
         ..ProofLimits::default()
@@ -252,7 +252,7 @@ fn the_host_declines_mismatched_headers_before_body_charges() {
 
 #[test]
 fn byte_limits_keep_room_for_delegated_recovery() {
-    use newlang::evolution::ProofLimits;
+    use pasco::evolution::ProofLimits;
     let anchor = host().ledger_bytes();
     let needed = 3 * anchor + 3; // same merge count, plus one encoded rotation
     let limited = |max_ledger_bytes| {
@@ -296,8 +296,8 @@ fn byte_limits_keep_room_for_delegated_recovery() {
 
 #[test]
 fn proof_byte_limit_applies_to_registered_declarations_too() {
-    use newlang::evolution::ProofLimits;
-    use newlang::proof::{CertifiedLemma, wire::encode_lemma};
+    use pasco::evolution::ProofLimits;
+    use pasco::proof::{CertifiedLemma, wire::encode_lemma};
     let limits = ProofLimits {
         max_proof_bytes: 2,
         ..ProofLimits::default()

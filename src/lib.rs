@@ -2,7 +2,7 @@
 //! supplies execution fuel, or handles a result with external consequences.
 //!
 //! ```
-//! use newlang::{Extrema4, Fuel, Sort4, Verified, optimize, verify};
+//! use pasco::{Extrema4, Fuel, Sort4, Verified, optimize, verify};
 //!
 //! let plan = "01 12 23 01 12 01".parse().unwrap();
 //! let sort = verify::<Sort4>(&plan).unwrap();

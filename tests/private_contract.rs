@@ -1,12 +1,12 @@
 //! A projection may narrow the observation without gaining a post.
-use newlang::Fuel;
-use newlang::contract::{
+use pasco::Fuel;
+use pasco::contract::{
     ContractSpec, CostMode, DeriveError, Effects, Observation as O, Projection as P, Value,
 };
-use newlang::farm::{Denied, Disclosure, Noticeboard, WeighIn};
-use newlang::proof::spread::{Step::Compare, propose, verify};
-use newlang::proof::{RunError, VerifyFuel};
-use newlang::spread::{Adaptive, Oblivious};
+use pasco::farm::{Denied, Disclosure, Noticeboard, WeighIn};
+use pasco::proof::spread::{Step::Compare, propose, verify};
+use pasco::proof::{RunError, VerifyFuel};
+use pasco::spread::{Adaptive, Oblivious};
 
 #[test]
 fn the_owner_grant_and_the_board_grant_are_different() {

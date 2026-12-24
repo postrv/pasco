@@ -125,7 +125,7 @@ impl sealed::Mode for Oblivious {
 /// for the provenance of any raw values it supplies.
 ///
 /// ```compile_fail,E0308
-/// use newlang::{farm::{Disclosure, WeighIn}, spread::PublicWorkload};
+/// use pasco::{farm::{Disclosure, WeighIn}, spread::PublicWorkload};
 /// let batch = WeighIn::new([55; 4], Disclosure::Private);
 /// let _ = PublicWorkload::new(&[(batch, 1)]);
 /// ```

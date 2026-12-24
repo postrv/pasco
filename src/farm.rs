@@ -111,7 +111,7 @@ pub struct PrivateFlock<const N: usize = 4> {
 /// Only the corresponding owner key may reveal this result.
 ///
 /// ```compile_fail,E0308
-/// use newlang::{farm::{Noticeboard, Selected}, tags::Tag};
+/// use pasco::{farm::{Noticeboard, Selected}, tags::Tag};
 /// fn publish(board: &mut Noticeboard, winner: &Selected<Tag>) {
 ///     let _ = board.permit().post_review(winner);
 /// }
@@ -465,14 +465,14 @@ impl<const N: usize> WeighIn<N> {
     /// The farm fixes both the disclosure predicate and the cost policy.
     ///
     /// ```compile_fail,E0308
-    /// use newlang::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Adaptive};
+    /// use pasco::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Adaptive};
     /// fn adaptive(batch: &WeighIn<16>, program: &Checked<16, 10, Adaptive>, fuel: &mut Fuel) {
     ///     let _ = batch.review_certified(program, fuel);
     /// }
     /// ```
     ///
     /// ```compile_fail,E0308
-    /// use newlang::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Oblivious};
+    /// use pasco::{Fuel, farm::WeighIn, proof::spread::Checked, spread::Oblivious};
     /// fn change_flag(batch: &WeighIn<16>, program: &Checked<16, 100, Oblivious>, fuel: &mut Fuel) {
     ///     let _ = batch.review_certified(program, fuel);
     /// }
@@ -527,7 +527,7 @@ impl WeighIn<4> {
     /// Even a releasable flag must keep private readings out of the fuel trace.
     ///
     /// ```compile_fail,E0308
-    /// use newlang::{Fuel, farm::WeighIn, spread::{Adaptive, Checked}};
+    /// use pasco::{Fuel, farm::WeighIn, spread::{Adaptive, Checked}};
     /// fn adaptive(input: &WeighIn, program: &Checked<Adaptive>, fuel: &mut Fuel) {
     ///     let _ = input.review(program, fuel);
     /// }
@@ -581,7 +581,7 @@ impl Noticeboard {
 /// Authority to attempt one post to a specific destination.
 ///
 /// ```compile_fail
-/// use newlang::farm::{Finding, Noticeboard};
+/// use pasco::farm::{Finding, Noticeboard};
 /// fn reuse(board: &mut Noticeboard, finding: &Finding) {
 ///     let permit = board.permit();
 ///     let _ = permit.post(finding);

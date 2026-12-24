@@ -71,7 +71,7 @@ pub struct Verified<T: Theory> {
 /// The converse is false.
 ///
 /// ```compile_fail
-/// use newlang::{Extrema4, Sort4, Verified};
+/// use pasco::{Extrema4, Sort4, Verified};
 /// fn strengthen(p: Verified<Extrema4>) -> Verified<Sort4> {
 ///     p.into()
 /// }

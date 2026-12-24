@@ -1,8 +1,8 @@
 //! Search a small public workload, then apply a different admission rule to
 //! private batches. Run with `cargo run --example fuel`.
-use newlang::farm::{Disclosure, Noticeboard, WeighIn};
-use newlang::spread::{Adaptive, Checked, Oblivious, Program, PublicWorkload, Violation, verify};
-use newlang::{Fuel, Values};
+use pasco::farm::{Disclosure, Noticeboard, WeighIn};
+use pasco::spread::{Adaptive, Checked, Oblivious, Program, PublicWorkload, Violation, verify};
+use pasco::{Fuel, Values};
 
 const FIXED: &str = "01 23 02 13";
 const A: Values = [50, 60, 55, 55];

@@ -1,8 +1,8 @@
-use newlang::Fuel;
-use newlang::evolution::{Cost, CostImprovement, Declined, ProofService, Refusal, Rejected};
-use newlang::proof::wire::encode_upgrade;
-use newlang::proof::{Merge, ProofError, Rewrite::*, Selection, VerifyFuel};
-use newlang::tags::{
+use pasco::Fuel;
+use pasco::evolution::{Cost, CostImprovement, Declined, ProofService, Refusal, Rejected};
+use pasco::proof::wire::encode_upgrade;
+use pasco::proof::{Merge, ProofError, Rewrite::*, Selection, VerifyFuel};
+use pasco::tags::{
     Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Sheep, Tag,
 };
 
