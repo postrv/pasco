@@ -700,6 +700,12 @@ exercise the graph behind [farm.pasco](examples/farm.pasco). The
 [private tests](tests/private_graph_service.rs) follow a spent release
 through an upgrade, rollback and owner migration.
 
+Run `cargo run --example live_graph` to see the [proposer](src/graph/proposer.rs)
+and [endpoint verifier](src/proof/spread.rs) working together. All five
+answers share the same four-layer network. The [rewrite tests](tests/graph_rewrites.rs)
+also show why a work-only policy can accept sharing when a Pareto policy
+declines it.
+
 ## Trust boundary and open decisions
 
 - The parser, interpreters, tag normalization, rank reduction, rewrite

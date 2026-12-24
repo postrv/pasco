@@ -73,6 +73,9 @@ impl<const N: usize> ContractGraph<N> {
                 GraphNode::Project { parent, projection } => {
                     next.project(NodeId(parent), projection)?
                 }
+                GraphNode::Endpoints { program, claims } => {
+                    next.add_endpoints(Endpoints::verify(&program, &claims, fuel)?)?
+                }
                 GraphNode::Flag { frame } => {
                     let flag = verify_dynamic::<N>(&frame, mode, fuel)?;
                     next.add_compute(ComputeKernel::Flag(flag))?
@@ -111,6 +114,21 @@ impl<const N: usize> ContractGraph<N> {
         for node in &self.nodes {
             nodes.push(match &node.kind {
                 NodeKind::Compute(ComputeKernel::Scan) => GraphNode::Scan,
+                NodeKind::Compute(ComputeKernel::Endpoints(network)) => {
+                    let steps = network.program();
+                    nested_bytes = nested_bytes
+                        .checked_add(8 * steps.len())
+                        .ok_or(ProofError::TooLarge)?;
+                    if nested_bytes > MAX_FRAME {
+                        return Err(ProofError::TooLarge);
+                    }
+                    let mut program = reserved(steps.len())?;
+                    program.extend_from_slice(steps);
+                    GraphNode::Endpoints {
+                        program,
+                        claims: propose::<N>(steps)?,
+                    }
+                }
                 NodeKind::Compute(ComputeKernel::Flag(flag)) => {
                     let steps = flag.program();
                     let frame =

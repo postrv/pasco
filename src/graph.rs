@@ -10,6 +10,7 @@
 //!    node anywhere in the graph.
 
 mod admission;
+pub mod proposer;
 pub mod wire;
 
 use std::fmt;
@@ -21,7 +22,7 @@ use crate::contract::{
 };
 use crate::evolution::Cost;
 use crate::memory::Arena;
-use crate::proof::spread::Dynamic;
+use crate::proof::spread::{Dynamic, Endpoints};
 use crate::proof::{MAX_WIDTH, RunError, reserved, spread::Checked};
 use crate::spread::sealed::Mode;
 
@@ -205,6 +206,7 @@ impl From<RunError> for GraphError {
 enum ComputeKernel<const N: usize> {
     Scan,
     Flag(Dynamic<N>),
+    Endpoints(Endpoints<N>),
 }
 
 impl<const N: usize> ComputeKernel<N> {
@@ -216,6 +218,11 @@ impl<const N: usize> ComputeKernel<N> {
     ) -> Result<Value, RunError> {
         match self {
             Self::Scan => run_extrema(input, fuel),
+            Self::Endpoints(network) => match arena {
+                Some(buf) => network.run_in(input, buf, fuel),
+                None => network.run(input, fuel),
+            }
+            .map(|(lo, hi)| Value::Extrema(lo, hi)),
             Self::Flag(program) => match arena {
                 Some(buf) => program.run_in(input, buf, fuel),
                 None => program.run(input, fuel),
@@ -232,6 +239,14 @@ impl<const N: usize> ComputeKernel<N> {
                 Cost {
                     work: extrema_fuel(N),
                     depth: N.saturating_sub(1),
+                },
+            ),
+            Self::Endpoints(network) => (
+                Observation::Extrema,
+                CostMode::Oblivious,
+                Cost {
+                    work: network.max_fuel(),
+                    depth: network.depth(),
                 },
             ),
             Self::Flag(program) => (
@@ -392,6 +407,11 @@ impl<const N: usize> ContractGraph<N> {
     /// Add a shared `Extrema` compute node (`N + 2*(N-1)` worst-case fuel).
     pub fn add_extrema(&mut self) -> Result<NodeId, GraphError> {
         self.add_compute(ComputeKernel::Scan)
+    }
+
+    /// Add a comparison network with complete minimum and maximum coverage.
+    pub fn add_endpoints(&mut self, network: Endpoints<N>) -> Result<NodeId, GraphError> {
+        self.add_compute(ComputeKernel::Endpoints(network))
     }
 
     /// Add a certified direct `SpreadFlag(K)` compute node.

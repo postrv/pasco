@@ -393,6 +393,14 @@ pub fn verify_spread<const N: usize, const K: u16, M: Mode>(
     spread::verify(&program, &claims, fuel)
 }
 
+// Proposers can read a public threshold without running the proof. Executable
+// nodes still require the full nested verifier on admission.
+pub(crate) fn spread_threshold<const N: usize>(bytes: &[u8]) -> Result<u16, ProofError> {
+    let header = decode_header(bytes, &mut VerifyFuel::new(1 + HEADER))?;
+    header.require(SPREAD, N, header.parameter)?;
+    Ok(header.parameter)
+}
+
 /// Each nested frame incurs the same ingress, byte and proof charges as
 /// `verify_spread`. The graph checker binds the resulting threshold to a slot.
 pub(crate) fn verify_dynamic<const N: usize>(

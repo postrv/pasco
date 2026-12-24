@@ -60,6 +60,7 @@ cargo run --example proofs
 cargo run --example lemmas
 cargo run --example contracts
 cargo run --example graph
+cargo run --example live_graph
 cargo test --all-targets
 cargo test --doc
 ```
@@ -301,22 +302,32 @@ the 8 KiB proof ceiling without bloating hot ledger memory.
 
 ## Can a live graph change without changing its clients?
 
-[Milestone 7](docs/milestone-7.md) starts with a farm that
-needs four private results and one public flag. Computing the flag alone
-costs 38 fuel. The owner still needs the endpoints, so adding that faster
-flag to the shared scan would cost 84 fuel. A different rewrite can shorten
-the dependency chain while keeping all five results within 46 fuel.
+Run `cargo run --example live_graph` to watch a [Rust proposer](src/graph/proposer.rs)
+optimize four private results and one yard flag. It gets the public plan and
+revision. The host keeps the weights, bindings and release authority.
+
+| Live graph | Fuel | Dependency depth | Verification units |
+| --- | ---: | ---: | ---: |
+| Start with the endpoint scan | 46 | 17 | — |
+| Read both predicates directly from the endpoints | 46 | 16 | 91 |
+| Replace the scan with a certified 22-comparison network | 38 | 5 | 307 |
+| Roll back to the original graph | 46 | 17 | — |
+
+The yard receives exactly one post across all four revisions and a later
+owner migration. Depth counts dependencies. Timing the interpreter is a
+separate experiment.
+
+The key to [Milestone 7](docs/milestone-7.md) is what the proof promises.
+Computing just the yard flag for 38 fuel would leave the owner without
+endpoints. Adding it to the owner's scan would cost 84. The new certificate
+proves the network puts the minimum and maximum on its outer wires, so
+**all five results fit in 38 fuel**.
 
 Deploy a checked graph with [GraphService::deploy](src/evolution/graph.rs)
 or use [PrivateGraph::deploy](src/farm/service.rs) for a sealed batch.
-The host can share `plan()` and `head()` with a proposer. It supplies a
-separate verification budget when delegating `auto_upgrade`. The proposer
-can submit a replacement, while the host keeps control of migration,
-rollback and posting.
-
-[farm.pasco](examples/farm.pasco) sketches the proposed source language.
-The current CLI accepts comparison plans. To run the existing Rust graph
-experiment, use `cargo run --example graph`.
+The [live example](examples/live_graph.rs) builds [farm.pasco](examples/farm.pasco)
+in Rust. The source file illustrates the planned syntax. The current CLI
+accepts comparison plans.
 
 ## What a client depends on
 

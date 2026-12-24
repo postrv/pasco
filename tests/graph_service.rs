@@ -312,3 +312,65 @@ fn migration_changes_slot_scope_only_on_commit_and_requires_the_same_grant() {
     assert_eq!(s.rollback_handle().rollback(), Err(Rejected::NoReplacement));
     assert!(s.verify_chain());
 }
+
+#[test]
+fn the_endpoint_rewrite_costs_exactly_307_and_preserves_all_five_outputs() {
+    use pasco::graph::proposer::{Strategy, propose};
+    let mut service = deploy(GraphPolicy::default());
+    let slots = [0, 1, 2, 3, 4].map(|i| service.slot(i).unwrap());
+    let mut remaining = VerifyFuel::new(91);
+    let initial = bypass(&service, &[4, 5])
+        .encode::<16>(service.head())
+        .unwrap();
+    service
+        .auto_upgrade(&mut remaining)
+        .try_upgrade(&initial)
+        .unwrap();
+    let candidate = propose::<16>(&service.plan().unwrap(), Strategy::Endpoints)
+        .unwrap()
+        .unwrap();
+    let frame = candidate.encode::<16>(service.head()).unwrap();
+    assert_eq!(frame.len(), 257);
+    let mut short = VerifyFuel::new(306);
+    assert_eq!(
+        rejected(&mut service, &frame, &mut short),
+        &Proof(Exhausted)
+    );
+    assert_eq!(short.remaining(), 37);
+    let mut exact = VerifyFuel::new(307);
+    service
+        .auto_upgrade(&mut exact)
+        .try_upgrade(&frame)
+        .unwrap();
+    assert_eq!(exact.remaining(), 0);
+    assert_eq!(service.cost(), Cost { work: 38, depth: 5 });
+    assert_eq!(service.plan().unwrap(), candidate);
+    let mut arena = Arena::try_new(16).unwrap();
+    for gap in 0..=u16::MAX {
+        let mut input = [u16::MAX - gap; 16];
+        input[7] = u16::MAX;
+        let values = service
+            .run_in(&input, &mut arena, &mut Fuel::new(38))
+            .unwrap();
+        let expected = [
+            Value::Weight(u16::MAX - gap),
+            Value::Weight(u16::MAX),
+            Value::Difference(gap),
+            Value::Flag((10..20).contains(&gap)),
+            Value::Flag(gap >= 10),
+        ];
+        assert_eq!(
+            slots.each_ref().map(|slot| values.get(slot)),
+            expected.map(Some)
+        );
+    }
+    service.rollback_handle().rollback().unwrap();
+    assert_eq!(
+        service.cost(),
+        Cost {
+            work: 46,
+            depth: 17
+        }
+    );
+    assert!(service.verify_chain());
+}

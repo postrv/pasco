@@ -290,7 +290,14 @@ impl<const N: usize> PrivateGraph<'_, N> {
         self.graph.add_extrema()
     }
 
-    pub fn add_spread<const K: u16, M: Mode + 'static>(
+    pub fn add_endpoints(
+        &mut self,
+        network: crate::proof::spread::Endpoints<N>,
+    ) -> Result<NodeId, GraphError> {
+        self.graph.add_endpoints(network)
+    }
+
+    pub fn add_spread<const K: u16, M: Mode>(
         &mut self,
         program: Certified<N, K, M>,
     ) -> Result<NodeId, GraphError> {

@@ -1,6 +1,6 @@
-//! A symbolic proof that a program decides max(input) - min(input) >= K.
-//! First try to prove that the outer wires hold both extrema. Otherwise,
-//! follow the possible positions of both extrema through comparisons and probes.
+//! Symbolic proofs of endpoint values and spread flags. Both check coverage
+//! of the outer wires. A flag can additionally be proved by following the
+//! possible positions of both extrema through comparisons and probes.
 
 use std::marker::PhantomData;
 
@@ -12,7 +12,7 @@ use crate::{
     spread::sealed::Mode,
 };
 
-/// Both operations require i < j < N. A successful probe returns true immediately.
+/// Both operations require i < j < N. Only flag programs may probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Compare(usize, usize),
@@ -28,7 +28,7 @@ impl Step {
         wires.get_disjoint_mut([i, j]).ok()
     }
 
-    fn execute(self, wires: &mut [u16], threshold: u16) -> Result<bool, RunError> {
+    fn execute(self, wires: &mut [u16], threshold: Option<u16>) -> Result<bool, RunError> {
         let [a, b] = self.pair(wires).ok_or(RunError::InvalidProgram)?;
         match self {
             Step::Compare(..) => {
@@ -37,7 +37,7 @@ impl Step {
                 *b ^= swap;
                 Ok(false)
             }
-            Step::Probe(..) => Ok(a.abs_diff(*b) >= threshold),
+            Step::Probe(..) => Ok(a.abs_diff(*b) >= threshold.ok_or(RunError::InvalidProgram)?),
         }
     }
 }
@@ -140,6 +140,115 @@ pub fn propose<const N: usize>(program: &[Step]) -> Result<Vec<Claim>, ProofErro
     Ok(claims)
 }
 
+struct Coverage {
+    endpoints: bool,
+    first_probe: Option<usize>,
+}
+
+// Recompute every claim, including any suffix after an unconditional probe.
+fn check_claims(
+    width: usize,
+    program: &[Step],
+    certificate: &[Claim],
+    fuel: &mut VerifyFuel,
+) -> Result<Coverage, ProofError> {
+    check_size(width, program.len().max(certificate.len()))?;
+    fuel.reserve(&[width, program.len()])?;
+    if program.len() != certificate.len() {
+        return Err(ProofError::BadCertificate);
+    }
+    let mut wires = initial(width)?;
+    let mut first_probe = None;
+    for (index, (&step, &claim)) in program.iter().zip(certificate).enumerate() {
+        if advance(&mut wires, step)? != claim {
+            return Err(ProofError::BadCertificate);
+        }
+        if matches!(step, Step::Probe(..)) {
+            first_probe.get_or_insert(index + 1);
+        }
+    }
+    let first = wires.first().ok_or(ProofError::InvalidWidth)?;
+    let last = wires.last().ok_or(ProofError::InvalidWidth)?;
+    Ok(Coverage {
+        endpoints: first.min == width && last.max == width,
+        first_probe,
+    })
+}
+
+/// A comparison-only network returning the exact minimum and maximum.
+/// Its fixed schedule has no early exits or final threshold test.
+#[derive(Debug)]
+pub struct Endpoints<const N: usize> {
+    program: Vec<Step>,
+    depth: usize,
+}
+
+impl<const N: usize> Endpoints<N> {
+    /// Charge N + comparisons. Both outer wires must cover all sources.
+    /// Pair coverage alone establishes only a flag.
+    pub fn verify(
+        program: &[Step],
+        certificate: &[Claim],
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        let coverage = check_claims(N, program, certificate, fuel)?;
+        if coverage.first_probe.is_some() {
+            return Err(ProofError::BadCertificate);
+        }
+        if !coverage.endpoints {
+            return Err(ProofError::MissingExtrema);
+        }
+        let depth = comparison_depth(N, program, false)?;
+        let mut steps = reserved(program.len())?;
+        steps.extend_from_slice(program);
+        Ok(Self {
+            program: steps,
+            depth,
+        })
+    }
+
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    pub fn max_fuel(&self) -> usize {
+        N + self.program.len()
+    }
+
+    pub fn program(&self) -> &[Step] {
+        &self.program
+    }
+
+    pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<(u16, u16), RunError> {
+        fuel.reserve(self.max_fuel())?;
+        let mut wires = Scratch::copy_from(input)?;
+        self.execute_on(&mut wires)
+    }
+
+    pub fn run_in(
+        &self,
+        input: &[u16; N],
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<(u16, u16), RunError> {
+        if arena.capacity() < N {
+            return Err(RunError::AllocationFailed);
+        }
+        fuel.reserve(self.max_fuel())?;
+        let mut wires = arena.borrow_u16(input)?;
+        self.execute_on(&mut wires)
+    }
+
+    fn execute_on(&self, wires: &mut [u16]) -> Result<(u16, u16), RunError> {
+        for &step in &self.program {
+            step.execute(wires, None)?;
+        }
+        let first = wires.first().ok_or(RunError::InvalidProgram)?;
+        let last = wires.last().ok_or(RunError::InvalidProgram)?;
+        Ok((*first, *last))
+    }
+}
+
 #[derive(Debug)]
 pub struct Checked<const N: usize, const K: u16, M> {
     checked: Dynamic<N>,
@@ -185,24 +294,11 @@ pub(super) fn verify_dynamic<const N: usize>(
     certificate: &[Claim],
     fuel: &mut VerifyFuel,
 ) -> Result<Dynamic<N>, ProofError> {
-    check_size(N, program.len().max(certificate.len()))?;
-    fuel.reserve(&[N, program.len()])?;
-    if program.len() != certificate.len() {
-        return Err(ProofError::BadCertificate);
-    }
-    let mut wires = initial(N)?;
-    let mut first_probe = None;
-    for (index, (&step, &claim)) in program.iter().zip(certificate).enumerate() {
-        if advance(&mut wires, step)? != claim {
-            return Err(ProofError::BadCertificate);
-        }
-        if matches!(step, Step::Probe(..)) {
-            first_probe.get_or_insert(index + 1);
-        }
-    }
-    let first = wires.first().ok_or(ProofError::InvalidWidth)?;
-    let last = wires.last().ok_or(ProofError::InvalidWidth)?;
-    if threshold != 0 && (first.min != N || last.max != N) {
+    let Coverage {
+        endpoints,
+        first_probe,
+    } = check_claims(N, program, certificate, fuel)?;
+    if threshold != 0 && !endpoints {
         cover_pairs(N, program, fuel)?;
     }
     // Sorted input with a jump from 0 to K at the first probe's right wire
@@ -217,7 +313,7 @@ pub(super) fn verify_dynamic<const N: usize>(
         // The longest prefix is charged serially, plus the final flag test.
         max.checked_add(1).ok_or(ProofError::SizeOverflow)?
     } else {
-        flag_depth(N, program)?
+        comparison_depth(N, program, true)?
     };
     let mut steps = reserved(program.len())?;
     steps.extend_from_slice(program);
@@ -232,8 +328,12 @@ pub(super) fn verify_dynamic<const N: usize>(
 }
 
 // Only comparison networks reach this path. Independent wire pairs can
-// share a level. The final test reads just the two endpoint wires.
-fn flag_depth(width: usize, comparisons: &[Step]) -> Result<usize, ProofError> {
+// share a level. A final flag test reads just the two endpoint wires.
+fn comparison_depth(
+    width: usize,
+    comparisons: &[Step],
+    final_test: bool,
+) -> Result<usize, ProofError> {
     let mut levels = reserved(width)?;
     levels.resize(width, 0usize);
     let mut deepest = 0;
@@ -246,6 +346,9 @@ fn flag_depth(width: usize, comparisons: &[Step]) -> Result<usize, ProofError> {
         *a = next;
         *b = next;
         deepest = deepest.max(next);
+    }
+    if !final_test {
+        return Ok(deepest);
     }
     let first = levels.first().ok_or(ProofError::InvalidWidth)?;
     let last = levels.last().ok_or(ProofError::InvalidWidth)?;
@@ -355,12 +458,12 @@ impl<const N: usize> Dynamic<N> {
         let mut hit = false;
         if self.mode == CostMode::Oblivious {
             for &step in prefix {
-                hit |= step.execute(wires, self.threshold)?;
+                hit |= step.execute(wires, Some(self.threshold))?;
             }
         } else {
             for &step in prefix {
                 fuel.reserve(1)?;
-                if step.execute(wires, self.threshold)? {
+                if step.execute(wires, Some(self.threshold))? {
                     return Ok(true);
                 }
             }
@@ -368,5 +471,115 @@ impl<const N: usize> Dynamic<N> {
         let first = wires.first().ok_or(RunError::InvalidProgram)?;
         let last = wires.last().ok_or(RunError::InvalidProgram)?;
         Ok(hit | (first.abs_diff(*last) >= self.threshold))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Step::{Compare, Probe},
+        *,
+    };
+
+    #[test]
+    fn singleton_endpoints_pay_for_the_input_without_comparisons() {
+        let mut budget = VerifyFuel::new(1);
+        assert_eq!(
+            Endpoints::<0>::verify(&[], &[], &mut budget).unwrap_err(),
+            ProofError::InvalidWidth
+        );
+        let checked = Endpoints::<1>::verify(&[], &[], &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!((checked.max_fuel(), checked.depth()), (1, 0));
+        assert_eq!(checked.run(&[42], &mut Fuel::new(1)), Ok((42, 42)));
+    }
+
+    #[test]
+    fn a_flag_proof_or_just_one_covered_endpoint_is_insufficient() {
+        // The implicit flag test covers both orders on two wires. The
+        // endpoint contract additionally requires the minimum at wire zero.
+        let mut budget = VerifyFuel::new(2);
+        assert_eq!(
+            Endpoints::<2>::verify(&[], &[], &mut budget).unwrap_err(),
+            ProofError::MissingExtrema
+        );
+        assert_eq!(budget.remaining(), 0);
+        for steps in [
+            [Compare(0, 1), Compare(0, 2)],
+            [Compare(1, 2), Compare(0, 2)],
+        ] {
+            let claims = propose::<3>(&steps).unwrap();
+            let mut budget = VerifyFuel::new(5);
+            assert_eq!(
+                Endpoints::<3>::verify(&steps, &claims, &mut budget).unwrap_err(),
+                ProofError::MissingExtrema
+            );
+            assert_eq!(budget.remaining(), 0);
+        }
+    }
+
+    #[test]
+    fn probes_and_incorrect_claims_cannot_certify_endpoints() {
+        for steps in [[Probe(0, 1), Compare(0, 1)], [Compare(0, 1), Probe(0, 1)]] {
+            let claims = propose::<2>(&steps).unwrap();
+            let mut budget = VerifyFuel::new(4);
+            assert_eq!(
+                Endpoints::<2>::verify(&steps, &claims, &mut budget).unwrap_err(),
+                ProofError::BadCertificate
+            );
+            assert_eq!(budget.remaining(), 0);
+        }
+        let forged = [Claim { min: 2, max: 1 }];
+        let mut budget = VerifyFuel::new(9);
+        for bad in [&forged[..], &[]] {
+            assert_eq!(
+                Endpoints::<2>::verify(&[Compare(0, 1)], bad, &mut budget).unwrap_err(),
+                ProofError::BadCertificate
+            );
+        }
+        assert_eq!(
+            Endpoints::<2>::verify(&[Compare(0, 2)], &forged, &mut budget).unwrap_err(),
+            ProofError::InvalidWire
+        );
+        assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn endpoint_depth_excludes_the_flag_test_and_fuel_is_reserved_once() {
+        let steps = [Compare(0, 1), Compare(2, 3), Compare(0, 2), Compare(1, 3)];
+        let claims = propose::<4>(&steps).unwrap();
+        let mut budget = VerifyFuel::new(7);
+        assert_eq!(
+            Endpoints::<4>::verify(&steps, &claims, &mut budget).unwrap_err(),
+            ProofError::Exhausted
+        );
+        assert_eq!(budget.remaining(), 7);
+        let mut budget = VerifyFuel::new(8);
+        let checked = Endpoints::<4>::verify(&steps, &claims, &mut budget).unwrap();
+        assert_eq!(budget.remaining(), 0);
+        assert_eq!(checked.program(), steps);
+        assert_eq!((checked.max_fuel(), checked.depth()), (8, 2));
+
+        let input = [u16::MAX, 43, 0, 43];
+        let mut short = Fuel::new(7);
+        assert!(matches!(
+            checked.run(&input, &mut short),
+            Err(RunError::Fuel(_))
+        ));
+        assert_eq!(short.remaining(), 7);
+        let mut fuel = Fuel::new(16);
+        let mut small = Arena::try_new(3).unwrap();
+        assert_eq!(
+            checked.run_in(&input, &mut small, &mut fuel),
+            Err(RunError::AllocationFailed)
+        );
+        assert_eq!(fuel.remaining(), 16);
+        let mut arena = Arena::try_new(4).unwrap();
+        assert_eq!(
+            checked.run_in(&input, &mut arena, &mut fuel),
+            Ok((0, u16::MAX))
+        );
+        assert_eq!(checked.run(&[23; 4], &mut fuel), Ok((23, 23)));
+        assert_eq!(fuel.remaining(), 0);
     }
 }

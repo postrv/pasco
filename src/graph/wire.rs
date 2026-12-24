@@ -1,10 +1,11 @@
 //! PGR1 construction proofs. All multibyte integers are little endian.
-//! The host supplies the frozen output slots and separately verifies every
-//! embedded spread frame under its selected mode.
+//! The host supplies the frozen output slots and separately verifies the
+//! endpoint certificates and embedded spread frames.
 
 use super::{MAX_NODES, MAX_OUTPUTS};
 use crate::contract::{Projection, Scalar};
 use crate::digest::Digest;
+use crate::proof::spread::{Claim, Step};
 use crate::proof::wire::{HEADER as FLAG_HEADER, SPREAD_STEP_BYTES};
 use crate::proof::{MAX_STEPS, MAX_WIDTH, ProofError, VerifyFuel, reserved};
 use ProofError::{InvalidFrame, TooLarge};
@@ -35,6 +36,10 @@ pub enum GraphNode {
     },
     Flag {
         frame: Vec<u8>,
+    },
+    Endpoints {
+        program: Vec<Step>,
+        claims: Vec<Claim>,
     },
 }
 
@@ -84,10 +89,17 @@ fn check_literal(projection: Projection) -> Result<(), ProofError> {
     }
 }
 
+fn check_pair(i: usize, j: usize, width: usize) -> Result<(), ProofError> {
+    if i >= j || j >= width {
+        return Err(InvalidFrame);
+    }
+    Ok(())
+}
+
 impl GraphPlan {
     // Use the same encoding for sizing and writing. A frame fits in one
     // fallibly reserved buffer, even with multiple embedded networks.
-    fn body(&self, mut emit: impl FnMut(&[u8])) -> Result<(), ProofError> {
+    fn body<const N: usize>(&self, mut emit: impl FnMut(&[u8])) -> Result<(), ProofError> {
         use Projection::*;
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
@@ -129,6 +141,26 @@ impl GraphPlan {
                     );
                     emit(frame);
                 }
+                GraphNode::Endpoints { program, claims } => {
+                    if program.len().max(claims.len()) > MAX_STEPS {
+                        return Err(TooLarge);
+                    }
+                    if program.len() != claims.len() {
+                        return Err(InvalidFrame);
+                    }
+                    emit(&[3]);
+                    let count = u16::try_from(program.len()).map_err(|_| TooLarge)?;
+                    emit(&count.to_le_bytes());
+                    for (&step, &Claim { min, max }) in program.iter().zip(claims) {
+                        let Step::Compare(i, j) = step else {
+                            return Err(InvalidFrame);
+                        };
+                        check_pair(i, j, N)?;
+                        for n in [i, j, min, max] {
+                            emit(&u16::try_from(n).map_err(|_| InvalidFrame)?.to_le_bytes());
+                        }
+                    }
+                }
             }
         }
         for &output in &self.outputs {
@@ -137,14 +169,19 @@ impl GraphPlan {
         Ok(())
     }
 
-    pub fn encode<const N: usize>(&self, head: GraphHead) -> Result<Vec<u8>, ProofError> {
+    pub(super) fn encoded_len<const N: usize>(&self) -> Result<usize, ProofError> {
         limits(N, self.nodes.len(), self.outputs.len())?;
         let mut length = Some(HEADER);
-        self.body(|part| length = length.and_then(|n| n.checked_add(part.len())))?;
+        self.body::<N>(|part| length = length.and_then(|n| n.checked_add(part.len())))?;
         let length = length.ok_or(ProofError::SizeOverflow)?;
         if length > MAX_FRAME {
             return Err(TooLarge);
         }
+        Ok(length)
+    }
+
+    pub fn encode<const N: usize>(&self, head: GraphHead) -> Result<Vec<u8>, ProofError> {
+        let length = self.encoded_len::<N>()?;
         let mut bytes = reserved(length)?;
         bytes.extend(MAGIC);
         bytes.extend((N as u16).to_le_bytes());
@@ -153,7 +190,7 @@ impl GraphPlan {
         bytes.push(self.nodes.len() as u8);
         bytes.push(self.outputs.len() as u8);
         bytes.extend(((length - HEADER) as u32).to_le_bytes());
-        self.body(|part| bytes.extend_from_slice(part))?;
+        self.body::<N>(|part| bytes.extend_from_slice(part))?;
         Ok(bytes)
     }
 }
@@ -167,6 +204,10 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], ProofError> {
 fn byte(bytes: &mut &[u8]) -> Result<u8, ProofError> {
     let [n] = take(bytes)?;
     Ok(n)
+}
+
+fn word(bytes: &mut &[u8]) -> Result<usize, ProofError> {
+    Ok(usize::from(u16::from_le_bytes(take(bytes)?)))
 }
 
 fn length(bytes: &mut &[u8]) -> Result<usize, ProofError> {
@@ -207,7 +248,7 @@ fn projection(bytes: &mut &[u8]) -> Result<Projection, ProofError> {
 
 // Preflight the complete body without allocating. A second pass fills the
 // exact-sized buffers only after the node and output charges are funded.
-fn parse_body(
+fn parse_body<const N: usize>(
     mut bytes: &[u8],
     nodes: usize,
     outputs: usize,
@@ -235,6 +276,27 @@ fn parse_body(
                 let mut frame = reserved(len)?;
                 frame.extend_from_slice(nested);
                 GraphNode::Flag { frame }
+            }
+            3 => {
+                let count = word(&mut bytes)?;
+                if count > MAX_STEPS {
+                    return Err(TooLarge);
+                }
+                let capacity = if plan.is_some() { count } else { 0 };
+                let mut program = reserved(capacity)?;
+                let mut claims = reserved(capacity)?;
+                for _ in 0..count {
+                    let i = word(&mut bytes)?;
+                    let j = word(&mut bytes)?;
+                    check_pair(i, j, N)?;
+                    let min = word(&mut bytes)?;
+                    let max = word(&mut bytes)?;
+                    if plan.is_some() {
+                        program.push(Step::Compare(i, j));
+                        claims.push(Claim { min, max });
+                    }
+                }
+                GraphNode::Endpoints { program, claims }
             }
             _ => return Err(InvalidFrame),
         };
@@ -270,7 +332,7 @@ pub(crate) fn decode<const N: usize>(
     if &take::<4>(&mut frame)? != MAGIC {
         return Err(InvalidFrame);
     }
-    let width = usize::from(u16::from_le_bytes(take(&mut frame)?));
+    let width = word(&mut frame)?;
     let revision = u64::from_le_bytes(take(&mut frame)?);
     let digest = take::<32>(&mut frame)?;
     let nodes = usize::from(byte(&mut frame)?);
@@ -288,24 +350,21 @@ pub(crate) fn decode<const N: usize>(
     }
 
     fuel.reserve(&[body_bytes])?;
-    parse_body(frame, nodes, slots, None)?;
+    parse_body::<N>(frame, nodes, slots, None)?;
     fuel.reserve(&[nodes, slots])?;
     let mut plan = GraphPlan {
         nodes: reserved(nodes)?,
         outputs: reserved(slots)?,
     };
-    parse_body(frame, nodes, slots, Some(&mut plan))?;
+    parse_body::<N>(frame, nodes, slots, Some(&mut plan))?;
     Ok(plan)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proof::{
-        spread::{Claim, Step},
-        wire::encode_spread,
-    };
-    use GraphNode::{Flag, Project, Scan};
+    use crate::proof::{spread::propose, wire::encode_spread};
+    use GraphNode::{Endpoints, Flag, Project, Scan};
     use Projection::*;
 
     const HEAD: GraphHead = GraphHead {
@@ -436,7 +495,7 @@ mod tests {
     #[test]
     fn invalid_body_never_charges_graph_construction() {
         let bytes = example().encode::<16>(HEAD).unwrap();
-        for (offset, value) in [(0, 3), (2, 1), (3, 11), (14, 25), (26, 6)] {
+        for (offset, value) in [(0, 4), (2, 1), (3, 11), (14, 25), (26, 6)] {
             let mut bad = bytes.clone();
             bad[HEADER + offset] = value;
             let mut fuel = VerifyFuel::new(1 + bad.len());
@@ -479,6 +538,91 @@ mod tests {
                 decode::<2>(&bytes, HEAD, 1, MAX_FRAME, &mut VerifyFuel::new(100)),
                 Err(error)
             );
+        }
+    }
+
+    #[test]
+    fn endpoint_fixture_spends_269_units_before_certification() {
+        let mut program: Vec<_> = (0..16)
+            .step_by(2)
+            .map(|i| Step::Compare(i, i + 1))
+            .collect();
+        for h in [2, 4, 8] {
+            for b in (0..16).step_by(2 * h) {
+                program.push(Step::Compare(b, b + h));
+                program.push(Step::Compare(b + h - 1, b + 2 * h - 1));
+            }
+        }
+        let mut plan = example();
+        plan.nodes[0] = Endpoints {
+            claims: propose::<16>(&program).unwrap(),
+            program,
+        };
+        let bytes = plan.encode::<16>(HEAD).unwrap();
+        assert_eq!(bytes.len(), HEADER + 205);
+        assert_eq!(
+            &bytes[HEADER..HEADER + 11],
+            &[3, 22, 0, 0, 0, 1, 0, 2, 0, 2, 0]
+        );
+        // The first reduction of two minima distinguishes the two claim fields.
+        let ninth = HEADER + 3 + 8 * 8;
+        assert_eq!(&bytes[ninth..ninth + 8], &[0, 0, 2, 0, 4, 0, 0, 0]);
+        let mut short = VerifyFuel::new(268);
+        assert_eq!(
+            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut short),
+            Err(ProofError::Exhausted)
+        );
+        assert_eq!(short.remaining(), 10);
+        let mut exact = VerifyFuel::new(269);
+        assert_eq!(
+            decode::<16>(&bytes, HEAD, 5, MAX_FRAME, &mut exact),
+            Ok(plan)
+        );
+        assert_eq!(exact.remaining(), 0);
+    }
+
+    #[test]
+    fn endpoint_records_reject_lossy_encodings_and_malformed_bodies() {
+        let encode = |step, claims| {
+            GraphPlan {
+                nodes: vec![Endpoints {
+                    program: vec![step],
+                    claims,
+                }],
+                outputs: vec![0],
+            }
+            .encode::<2>(HEAD)
+        };
+        let claim = Claim { min: 2, max: 2 };
+        for step in [Step::Probe(0, 1), Step::Compare(1, 0), Step::Compare(0, 2)] {
+            assert_eq!(encode(step, vec![claim]), Err(InvalidFrame));
+        }
+        let pair = Step::Compare(0, 1);
+        assert_eq!(encode(pair, vec![]), Err(InvalidFrame));
+        assert_eq!(
+            encode(
+                pair,
+                vec![Claim {
+                    min: usize::MAX,
+                    ..claim
+                }]
+            ),
+            Err(InvalidFrame)
+        );
+
+        let bytes = encode(pair, vec![claim]).unwrap();
+        for (offset, value, error) in [
+            (1, 0, InvalidFrame), // trailing record
+            (1, 2, InvalidFrame), // truncated record
+            (2, 64, TooLarge),    // 16,385 comparisons
+            (3, 1, InvalidFrame), // repeated wire
+            (5, 2, InvalidFrame), // unknown wire
+        ] {
+            let mut bad = bytes.clone();
+            bad[HEADER + offset] = value;
+            let mut fuel = VerifyFuel::new(1 + bad.len());
+            assert_eq!(decode::<2>(&bad, HEAD, 1, MAX_FRAME, &mut fuel), Err(error));
+            assert_eq!(fuel.remaining(), 0);
         }
     }
 }

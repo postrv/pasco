@@ -1,10 +1,11 @@
 # Milestone 7 — Proof-carrying graph rewrites
 
-**7A is implemented.** The [graph service](../src/evolution/graph.rs)
+**7A and 7B are implemented.** The [graph service](../src/evolution/graph.rs)
 accepts [PGR1 frames](../src/graph/wire.rs), checks the [output contract](../src/graph/admission.rs)
 and shares its [ledger](../src/evolution/ledger.rs) with the selection
 service. [The private wrapper](../src/farm/service.rs) keeps the batch and
-board on the host. The endpoint network in 7B remains proposed.
+board on the host. Run `cargo run --example live_graph` for the
+[complete trace](../examples/live_graph.rs).
 [The source example](../examples/farm.pasco) is a design fixture for
 the next milestone. There is no `.pasco` parser yet.
 
@@ -36,8 +37,8 @@ slot 4   yard           SpreadFlag(gap, 10)           SpreadFlag(root, 10)
 Now the difference, band and yard flag can all start when the endpoints
 are ready. Under the [cost model below](#cost-model), this changes
 **(work, depth) from (46, 17) to (46, 16)**.
-Changing just one parent leaves the other path at 17. The service should
-accept the two edits together and decline either one on its own.
+Changing just one parent leaves the other path at 17. The service
+accepts the two edits together and declines either one on its own.
 
 ## What the source file means
 
@@ -129,7 +130,7 @@ graph metrics so later changes require an explicit policy decision.
   the final test. Each projection adds one level to its parent. Take the
   maximum over all executed nodes, or zero for an empty graph.
 
-Depth is a proposed scheduling metric. One projection counts as one stage
+Depth is a scheduling metric. One projection counts as one stage
 even when it performs several machine operations. The current interpreter
 executes sequentially. A smaller depth does not establish a speedup.
 
@@ -180,7 +181,7 @@ Fusion replaces a scan and a projection with a certified network. The
 verifier rebuilds exactly what it receives, so an unused node still pays
 its full cost and must satisfy the mode policy.
 
-### Proposed frame and limits
+### Frame and limits
 
 Use a distinct `PGR1` frame with fixed-width little-endian integers and
 no padding. The 52-byte header consists of the four magic bytes,
@@ -235,7 +236,7 @@ Admission runs in this order.
 
 The six-node rewrite above has a 27-byte body. Its verifier cost is
 `1 + 52 + 27 + 6 + 5 = 91`. At 90 units the attempt stops before graph
-construction. At 91 it can complete. The proposed 22-comparison endpoint
+construction. At 91 it can complete. The 22-comparison endpoint
 rewrite costs `1 + 52 + 205 + 6 + 5 + 38 = 307`. Both fit the example’s
 2,000-unit allowance. These are accounting units for bounded checker
 operations. They do not measure total host CPU time.
@@ -271,12 +272,13 @@ The live service retains the checked anchor for immediate rollback.
 
 ## 7B — Demonstrate the choice on a live service
 
-Start with a deterministic Rust proposer that sees only public graph data.
-Try sharing scans, removing unused nodes, bypassing intermediate differences
-and fusing isolated flags. Submit each candidate through the same byte
-interface. After an acceptance, refresh the public revision and head digest
-before proposing again. A parser and external agent process can use this
-interface later.
+The [deterministic proposer](../src/graph/proposer.rs) sees the public plan.
+It tries pruning, sharing, bypassing intermediate differences, fusing isolated
+flags and replacing scans with an endpoint network, in that order. Each
+strategy can offer one candidate per pass. The host checks the resulting
+bytes, then refreshes the plan, revision and head digest after an acceptance.
+A pass can finish without finding an improvement. The strategy list makes
+no claim of optimality.
 
 **Can all five outputs fit in 38 fuel?** Yes, with an additional endpoint
 rule. The existing [spread checker](../src/proof/spread.rs) promises a
@@ -303,20 +305,14 @@ Reusing the five direct projections gives a concrete acceptance trace.
 | 2 | Bypass the intermediate gap for both tests | 46 | 16 | 0 |
 | 3 | Replace the fold with the certified endpoint network | 38 | 5 | 0 |
 | 4 | Restore the original anchor | 46 | 17 | 0 |
-
-### What we checked during design
-
-For each gap `d` from 0 through 65,535, a Rust probe built both projection
-graphs above using one reading of `65535 − d` and fifteen readings of
-`65535`. Both graphs returned all five expected values, spent exactly 46
-fuel and refused 45 without debiting it.
-
-A separate comparison loop checked the four-layer network’s two endpoint
-wires on all 65,536 binary inputs. The existing verifier accepted its
-10 kg flag certificate. The endpoint constructor, graph admission and
-revision trace remain proposed work.
+| 5 | Owner retires the four private views | 46 | 16 | 1 |
 
 ### Acceptance tests
+
+Run `cargo test --test graph_service --test graph_rewrites --test private_graph_service`
+for the [graph](../tests/graph_service.rs), [optimizer](../tests/graph_rewrites.rs)
+and [private batch](../tests/private_graph_service.rs) checks. Run
+`cargo test --doc` for the capability boundaries.
 
 - Compare both projection shapes with the owner and yard oracles at every
   `u16` gap. For the 16-wire network, check all 65,536 binary inputs against
@@ -331,8 +327,8 @@ revision trace remain proposed work.
   ledger exhaustion and the reserved rollback entry. A failed submission
   must leave the next valid submission possible if enough budget remains.
 - Keep [the existing graph example](../examples/graph.rs) and selection
-  service tests passing. Add compile-fail tests for a proposer attempting
-  migration, rollback or private execution.
+  service tests passing. Check that proposer calls to migration, rollback
+  and private execution fail to compile.
 
 ### Handoff to the surface language
 
