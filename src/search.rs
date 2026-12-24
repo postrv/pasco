@@ -1,4 +1,4 @@
-use crate::{Counterexample, Plan, Theory, Verified, verify};
+use crate::{Counterexample, Plan, Theory, Verified, evolution::CostImprovement, verify};
 
 impl<T: Theory> Verified<T> {
     /// Accept a cheaper implementation only after independently verifying it.
@@ -6,7 +6,7 @@ impl<T: Theory> Verified<T> {
     /// cannot improve the cost returns `Ok(false)`.
     pub fn try_improve(&mut self, proposal: &Plan) -> Result<bool, Counterexample> {
         let replacement = verify::<T>(proposal)?;
-        if proposal.cost() >= self.plan().cost() {
+        if !CostImprovement::Work.accepts(self.plan().into(), proposal.into()) {
             return Ok(false);
         }
         *self = replacement;

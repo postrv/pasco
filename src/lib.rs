@@ -12,6 +12,7 @@
 //! assert_eq!(cheaper.run([42, 65, 48, 57], &mut fuel), Ok((42, 65)));
 //! ```
 
+pub mod evolution;
 pub mod farm;
 mod plan;
 mod search;

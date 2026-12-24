@@ -53,6 +53,17 @@ impl Plan {
         self.0.len()
     }
 
+    /// Earliest parallel schedule preserving the order of gates on each wire.
+    pub fn depth(&self) -> usize {
+        let mut ready = [0; 4];
+        for &(i, j) in &self.0 {
+            let layer = 1 + ready[i].max(ready[j]);
+            ready[i] = layer;
+            ready[j] = layer;
+        }
+        ready.into_iter().max().unwrap()
+    }
+
     // Use exactly the same interpreter during verification and execution.
     pub(crate) fn evaluate(&self, values: Values) -> Values {
         self.evaluate_by(values, |kg| kg)

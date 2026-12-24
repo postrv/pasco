@@ -73,6 +73,15 @@ impl Selector {
         self.first.cost() + self.choice.as_ref().map_or(0, |c| 1 + c.second.cost())
     }
 
+    /// The guard and both arms can run in parallel, followed by one selection.
+    pub fn depth(&self) -> usize {
+        let first = self.first.depth();
+        match &self.choice {
+            None => first,
+            Some(choice) => 1 + first.max(choice.second.depth()).max(1),
+        }
+    }
+
     fn winner(&self, flock: &Flock) -> Sheep {
         let select = |plan: &Plan| plan.evaluate_by(flock.0, |s| s.kg)[0];
         let first = select(&self.first);
@@ -116,9 +125,27 @@ pub enum Violation {
     DifferentWinners { first: Witness, second: Witness },
 }
 
-mod sealed {
-    pub trait Sealed {}
+fn same_winner(first: Witness, second: Witness) -> Result<(), Violation> {
+    if first.winner == second.winner {
+        Ok(())
+    } else {
+        Err(Violation::DifferentWinners { first, second })
+    }
 }
+
+mod sealed {
+    pub enum Comparison {
+        Unique,
+        MinimumSets,
+        WeakOrders,
+    }
+
+    pub trait Sealed {
+        const COMPARISON: Comparison;
+    }
+}
+
+use sealed::Comparison;
 
 /// The common law checks that the selected record has minimum weight.
 /// A contract may impose additional constraints on one run or a pair.
@@ -134,7 +161,9 @@ pub trait Contract: sealed::Sealed {
 /// Only the lightest weight is observable.
 #[derive(Debug)]
 pub struct MinWeight;
-impl sealed::Sealed for MinWeight {}
+impl sealed::Sealed for MinWeight {
+    const COMPARISON: Comparison = Comparison::Unique;
+}
 impl Contract for MinWeight {
     type Output = u16;
 
@@ -146,7 +175,9 @@ impl Contract for MinWeight {
 /// Any lightest tag is allowed. This alone gives no relational guarantee.
 #[derive(Debug)]
 pub struct MinSheepAny;
-impl sealed::Sealed for MinSheepAny {}
+impl sealed::Sealed for MinSheepAny {
+    const COMPARISON: Comparison = Comparison::WeakOrders;
+}
 impl Contract for MinSheepAny {
     type Output = Tag;
 
@@ -158,7 +189,9 @@ impl Contract for MinSheepAny {
 /// For fixed tags, the set of minima determines the winner.
 #[derive(Debug)]
 pub struct MinSheepIndependent;
-impl sealed::Sealed for MinSheepIndependent {}
+impl sealed::Sealed for MinSheepIndependent {
+    const COMPARISON: Comparison = Comparison::MinimumSets;
+}
 impl Contract for MinSheepIndependent {
     type Output = Tag;
 
@@ -167,20 +200,16 @@ impl Contract for MinSheepIndependent {
     }
 
     fn check(first: Witness, current: Witness) -> Result<(), Violation> {
-        if current.winner != first.winner {
-            return Err(Violation::DifferentWinners {
-                first,
-                second: current,
-            });
-        }
-        Ok(())
+        same_winner(first, current)
     }
 }
 
 /// All implementations must pick the lowest tag among the minima.
 #[derive(Debug)]
 pub struct MinSheepCanonical;
-impl sealed::Sealed for MinSheepCanonical {}
+impl sealed::Sealed for MinSheepCanonical {
+    const COMPARISON: Comparison = Comparison::Unique;
+}
 impl Contract for MinSheepCanonical {
     type Output = Tag;
 
@@ -196,7 +225,7 @@ impl Contract for MinSheepCanonical {
     }
 }
 
-/// Only the checker can bind a selector to a contract.
+/// Evidence comes from the checker or a proven implication between contracts.
 #[derive(Debug)]
 pub struct Checked<C: Contract> {
     selector: Selector,
@@ -208,28 +237,56 @@ impl<C: Contract> Checked<C> {
         fuel.reserve(self.selector.cost())?;
         Ok(C::observe(self.selector.winner(flock)))
     }
-}
 
-impl Checked<MinSheepIndependent> {
-    /// Preserve the chosen tag across upgrades. Each program already has one
-    /// answer per minimum set, so a binary representative per set is enough.
-    /// This compares identities only. Fuel admission is a separate decision.
-    ///
-    /// ```compile_fail
-    /// use newlang::tags::{Checked, MinSheepAny};
-    /// fn replace(old: &Checked<MinSheepAny>, new: &Checked<MinSheepAny>) {
-    ///     old.check_replacement(new).unwrap();
-    /// }
-    /// ```
+    pub fn selector(&self) -> &Selector {
+        &self.selector
+    }
+
+    /// Compare successful outputs. Admission and fuel use are separate concerns.
+    /// A unique output follows from the contract alone. Independent selectors
+    /// need one case per minimum set, while arbitrary ties need every weak order.
     pub fn check_replacement(&self, other: &Self) -> Result<(), Violation> {
-        for mask in 1..16 {
-            let weights = std::array::from_fn(|i| u16::from(mask & (1 << i) == 0));
-            MinSheepIndependent::check(
+        let compare = |weights| {
+            same_winner(
                 self.selector.witness(weights),
                 other.selector.witness(weights),
-            )?;
+            )
+        };
+        match C::COMPARISON {
+            Comparison::Unique => Ok(()),
+            Comparison::MinimumSets => (1..16)
+                .map(|mask| std::array::from_fn(|i| u16::from(mask & (1 << i) == 0)))
+                .try_for_each(compare),
+            Comparison::WeakOrders => weak_orders().try_for_each(compare),
         }
-        Ok(())
+    }
+}
+
+impl From<Checked<MinSheepCanonical>> for Checked<MinSheepIndependent> {
+    fn from(checked: Checked<MinSheepCanonical>) -> Self {
+        Self {
+            selector: checked.selector,
+            contract: PhantomData,
+        }
+    }
+}
+
+impl From<Checked<MinSheepIndependent>> for Checked<MinSheepAny> {
+    fn from(checked: Checked<MinSheepIndependent>) -> Self {
+        Self {
+            selector: checked.selector,
+            contract: PhantomData,
+        }
+    }
+}
+
+/// Keep the verified selector but observe the winning record's weight.
+impl From<Checked<MinSheepAny>> for Checked<MinWeight> {
+    fn from(checked: Checked<MinSheepAny>) -> Self {
+        Self {
+            selector: checked.selector,
+            contract: PhantomData,
+        }
     }
 }
 

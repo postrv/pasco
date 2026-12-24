@@ -55,6 +55,20 @@ including ties. [DESIGN.md](DESIGN.md) explains the two-run law, the
 separate replacement check, and why the proof differs from the original
 sorting experiment below.
 
+## Can an optimizer replace the live selector?
+
+```sh
+cargo run --example evolution
+cargo run --example census
+```
+
+The [service](src/evolution.rs) checks an implementation against its
+contract and checks a change against the owner's evolution rules. The
+first example compares two ways to reduce parallel depth. Only one keeps
+the winning tag. A separate owner permit can start a new epoch with a
+different tie policy. The census measures which initial policies leave
+room for a shallower implementation at the same work budget.
+
 ## What a client depends on
 
 The [theory](src/theory.rs) defines the values a client may observe, the laws

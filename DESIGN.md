@@ -94,11 +94,61 @@ Comparing each winner to one representative of its group suffices by
 transitivity. A failure returns two synthetic rank witnesses, independent
 of any real farm records.
 
-**Fifteen checks suffice for an upgrade** once both programs have passed
-`MinSheepIndependent`. Each has one answer per set. The method
-`check_replacement` compares those answers on one input per set. Its type
-excludes programs checked only for `MinSheepAny`. An application can keep its
-current tie policy this way, or require the canonical policy from the start.
+## What can change across deployments?
+
+A **theory** describes one implementation. An **evolution rule** compares two
+checked implementations. Even the original strict reduction in work is an
+evolution rule. The [service](src/evolution.rs) evaluates those rules after
+verifying the proposed selector and checking its work ceiling.
+
+The cost of checking exact agreement depends on the evidence already held.
+The numbers below count additional pairs of runs after initial verification.
+
+| Contract | Up to | Why |
+| --- | ---: | --- |
+| `MinWeight`, `MinSheepCanonical` | 0 | The contract fixes one observable answer for each input. |
+| `MinSheepIndependent` | 15 | One representative per nonempty set of minima suffices. |
+| `MinSheepAny` | 75 | Even the order of the heavier records can affect the winner. |
+
+Consuming `From` conversions reuse the checked selector along the chain
+`Canonical → Independent → Any → Weight`. The last step changes which field
+the caller observes. It does not grant permission to publish that field.
+
+### The cost of keeping the first winner
+
+Run `cargo run --example census`. Of the 216 three-comparison networks, 18
+always select a minimum. They implement six distinct tie policies. Only
+three policies admit a two-layer implementation with that work budget.
+Deploying `01 03 02` under exact continuity would lock the farm into one
+of the other three. Its original contract alone allows a shallower plan.
+
+Each comparator finishes one layer after the later of its two inputs.
+The two branches of a selector and its guard may run in parallel, followed
+by a selection layer. Depth models a circuit with free input fanout. Work
+counts comparisons and pays for execution. The original enumerator still
+claims optimality only for work, which it visits in increasing order.
+
+### Owner policy and epochs
+
+Run `cargo run --example evolution`. An owner picks the contract, hard work
+ceiling, step rule and optional anchor rule. `AnyVerified` allows ties to
+change. `And(ExactObservational, CostImprovement::Depth)` preserves the
+winner and requires strictly less depth. Depth alone can increase work
+within the ceiling. `Pareto` requires a strict gain and no regression.
+
+Every automatic change compares the proposed program to the live program
+under the step rule, and to the epoch's initial program under the anchor
+rule. A step rule need only be transitive if we want to infer an end-to-end
+guarantee from consecutive checks. For instance, `MaxWorkGrowth(1)` permits
+3 → 4 → 5 stepwise. The same rule on the epoch anchor stops at 4.
+
+The optimizer can borrow an `AutoUpgrade` handle. The owner retains the
+service itself. Only the owner can authorize a `MigrationPermit` bound to a
+single verified candidate and service. Committing consumes that permit and
+starts a new epoch with the candidate as its anchor. Dropping it does
+nothing. Migration skips transition rules but retains the contract, work
+ceiling and policies for future upgrades. All checks precede mutation.
+The service is in-process and uses exclusive Rust borrows for updates.
 
 ## Trust boundary and open decisions
 
@@ -111,8 +161,7 @@ current tie policy this way, or require the canonical policy from the start.
   Fixed comparison counts do not promise constant wall-clock time.
 - Agreement concerns returned tags when both runs succeed. It does not
   guarantee equal resource cost, admission under a particular budget or
-  permission to publish. The tagged example has no noticeboard access.
-  It inspects proposals and does not install them automatically.
+  permission to publish. The tagged service has no noticeboard access.
 - The original farm example still has an opaque private finding and a
   host-controlled board. An owner read capability and guest requests for
   effects are separate design work. Before adding early exits, decide
