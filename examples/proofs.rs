@@ -1,11 +1,12 @@
 //! Proposer code lives outside the checker. Only the schedules and proof data
 //! cross into the host.
 use newlang::Fuel;
-use newlang::evolution::{Cost, CostImprovement, ProofService, Rejected};
+use newlang::evolution::{Cost, CostImprovement, Declined, ProofService, Rejected};
 use newlang::proof::spread::{
     Step::{Compare, Probe},
     propose, verify,
 };
+use newlang::proof::wire::encode_upgrade;
 use newlang::proof::{Merge, ProofError, Rewrite, Selection, VerifyFuel};
 use newlang::spread::{Adaptive, Oblivious};
 use newlang::tags::{Flock, MinSheepIndependent, MinWeight, Sheep, Tag};
@@ -65,23 +66,28 @@ fn tagged_upgrade() {
 
     let mut crossed = balanced.clone();
     crossed[..3].copy_from_slice(&[Merge(0, 2), Merge(1, 3), Merge(0, 1)]);
-    let mut short = VerifyFuel::new(62);
+    let frame =
+        encode_upgrade::<MinSheepIndependent, N>(service.revision(), &balanced, &proof).unwrap();
+    let ingress = 1 + frame.len();
+    let mut short = VerifyFuel::new(ingress + 62);
     assert_eq!(
-        service
-            .auto_upgrade(&mut short)
-            .try_upgrade(&balanced, &proof),
-        Err(Rejected::Proof(ProofError::Exhausted))
+        service.auto_upgrade(&mut short).try_upgrade(&frame),
+        Err(Declined)
     );
     assert_eq!(short.remaining(), 62);
-    let mut budget = VerifyFuel::new(63 + 66 + 63);
+    let wrong =
+        encode_upgrade::<MinSheepIndependent, N>(service.revision(), &crossed, &proof).unwrap();
+    let mut budget = VerifyFuel::new(ingress + 63);
     assert_eq!(
-        service
-            .auto_upgrade(&mut budget)
-            .try_upgrade(&crossed, &proof),
-        Err(Rejected::Proof(ProofError::BadCertificate))
+        service.auto_upgrade(&mut budget).try_upgrade(&wrong),
+        Err(Declined)
+    );
+    assert_eq!(
+        service.refusals().back().unwrap().reason,
+        Rejected::Proof(ProofError::BadCertificate)
     );
     assert_eq!(service.cost().depth, 15);
-    println!("Rejected the 62-unit budget and a crossed tree with the wrong certificate.");
+    println!("Declined a short proof budget and a crossed tree with the wrong certificate.");
 
     // Expose the pair (1, 2), exchange its priorities, and restore the scan
     // before balancing. Only the weight projection permits this exchange.
@@ -97,23 +103,27 @@ fn tagged_upgrade() {
         .check_upgrade(&crossed, &crossing, &mut weight_budget)
         .unwrap();
     assert_eq!(next.run(&tied, &mut Fuel::new(15)), Ok(40));
+    let swap =
+        encode_upgrade::<MinSheepIndependent, N>(service.revision(), &crossed, &crossing).unwrap();
+    let mut budget = VerifyFuel::new(1 + swap.len() + 66 + ingress + 63);
     assert_eq!(
-        service
-            .auto_upgrade(&mut budget)
-            .try_upgrade(&crossed, &crossing),
-        Err(Rejected::Proof(ProofError::ForbiddenCommute))
+        service.auto_upgrade(&mut budget).try_upgrade(&swap),
+        Err(Declined)
     );
-    assert_eq!(budget.remaining(), 63);
+    assert_eq!(
+        service.refusals().back().unwrap().reason,
+        Rejected::Proof(ProofError::ForbiddenCommute)
+    );
     println!("The crossed-tree proof preserves the minimum weight but can change the tag.");
 
     service
         .auto_upgrade(&mut budget)
-        .try_upgrade(&balanced, &proof)
+        .try_upgrade(&frame)
         .unwrap();
     assert_eq!(budget.remaining(), 0);
     assert_eq!(service.cost(), Cost { work: 15, depth: 4 });
     assert_eq!(service.run(&tied, &mut Fuel::new(15)), Ok(Tag(1)));
-    println!("Scan16 → BalancedTree16 in 17 rotations and 63 verification units");
+    println!("Scan16 → BalancedTree16 in 17 rotations, {ingress} ingress units and 63 proof units");
     println!("Depth 15 → 4, work 15 → 15, winning tag 1 → 1");
 
     service
@@ -152,9 +162,9 @@ fn spread_proofs() {
         let mut public = [0; N];
         public[index] = high;
         let mut fuel = Fuel::new(23);
-        assert_eq!(adaptive.run(public, &mut fuel), Ok(expected));
+        assert_eq!(adaptive.run(&public, &mut fuel), Ok(expected));
         assert_eq!(23 - fuel.remaining(), work);
-        assert_eq!(fixed.run(public, &mut Fuel::new(22)), Ok(expected));
+        assert_eq!(fixed.run(&public, &mut Fuel::new(22)), Ok(expected));
     }
     println!("Spread(16, 100) verified in 38 and 39 units");
     println!(

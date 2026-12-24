@@ -1,7 +1,7 @@
 //! Search a small public workload, then apply a different admission rule to
 //! private batches. Run with `cargo run --example fuel`.
 use newlang::farm::{Disclosure, Noticeboard, WeighIn};
-use newlang::spread::{Adaptive, Checked, Oblivious, Program, Violation, verify};
+use newlang::spread::{Adaptive, Checked, Oblivious, Program, PublicWorkload, Violation, verify};
 use newlang::{Fuel, Values};
 
 const FIXED: &str = "01 23 02 13";
@@ -10,13 +10,14 @@ const B: Values = [55, 55, 50, 60];
 
 // Compare the incumbent with each possible first probe. The verifier checks
 // all inputs. Only the performance ranking uses these public frequencies.
-fn search(workload: &[(Values, usize)]) -> (String, Checked<Adaptive>, usize) {
+fn search(workload: PublicWorkload<'_>) -> (String, Checked<Adaptive>, usize) {
     ["", "?01", "?02", "?03", "?12", "?13", "?23"]
         .into_iter()
         .map(|probe| {
             let source = format!("{probe} {FIXED}").trim().to_owned();
             let program = verify::<Adaptive>(&source.parse().unwrap()).unwrap();
             let total = workload
+                .frequencies()
                 .iter()
                 .map(|&(input, count)| {
                     let mut fuel = Fuel::new(program.max_work());
@@ -31,10 +32,10 @@ fn search(workload: &[(Values, usize)]) -> (String, Checked<Adaptive>, usize) {
 }
 
 fn main() {
-    let workload = [(A, 7), (B, 1)];
-    let (source, best, total) = search(&workload);
+    let workload = PublicWorkload::new(&[(A, 7), (B, 1)]);
+    let (source, best, total) = search(workload);
     let fixed = verify::<Oblivious>(&FIXED.parse().unwrap()).unwrap();
-    let count = workload.iter().map(|(_, n)| n).sum::<usize>();
+    let count = workload.frequencies().iter().map(|(_, n)| n).sum::<usize>();
     println!("Public workload of {count} batches (7 A, 1 B)");
     println!(
         "  Fixed     {FIXED}      mean {}, worst {}",
@@ -81,8 +82,11 @@ fn main() {
 
 #[test]
 fn the_best_probe_depends_on_the_public_workload() {
-    let (source, _, work) = search(&[(A, 7), (B, 1)]);
+    let (source, _, work) = search(PublicWorkload::new(&[(A, 7), (B, 1)]));
     assert_eq!((source.as_str(), work), ("?01 01 23 02 13", 12));
-    assert_eq!(search(&[(A, 1), (B, 7)]).0, "?23 01 23 02 13");
-    assert_eq!(search(&[([55; 4], 1)]).0, FIXED);
+    assert_eq!(
+        search(PublicWorkload::new(&[(A, 1), (B, 7)])).0,
+        "?23 01 23 02 13"
+    );
+    assert_eq!(search(PublicWorkload::new(&[([55; 4], 1)])).0, FIXED);
 }

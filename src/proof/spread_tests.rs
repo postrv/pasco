@@ -37,14 +37,14 @@ fn compare_with_oracle(steps: &[Step]) {
         let mut new = Fuel::new(steps.len());
         let expected = oracle.run(input, &mut old).unwrap();
         assert_eq!(
-            checked.run(input, &mut new),
+            checked.run(&input, &mut new),
             Ok(expected),
             "{steps:?} on {input:?}"
         );
         assert_eq!(new.remaining(), old.remaining(), "{steps:?} on {input:?}");
         if let Ok(fixed) = &fixed {
             let mut fuel = Fuel::new(steps.len());
-            assert_eq!(fixed.run(input, &mut fuel), Ok(expected));
+            assert_eq!(fixed.run(&input, &mut fuel), Ok(expected));
             assert_eq!(fuel.remaining(), old.remaining());
         }
         cases += 1;

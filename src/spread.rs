@@ -47,7 +47,7 @@ impl FromStr for Program {
 }
 
 impl Program {
-    // Verification and both execution policies share this exact interpreter.
+    // The reference semantics also determine whether early exits vary the work.
     fn execute(&self, mut wires: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
         for &step in &self.0 {
             fuel.reserve(1)?;
@@ -67,6 +67,23 @@ impl Program {
         // As with Extrema4, the host's final predicate costs no guest fuel.
         Ok(at_least_ten(wires[0], wires[3]))
     }
+
+    // The public program fixes every step and wire access. A successful probe
+    // makes the answer true whatever later comparisons do, so we can keep going.
+    fn execute_fixed(&self, mut wires: Values) -> bool {
+        let mut found = false;
+        for &step in &self.0 {
+            match step {
+                Step::Compare(i, j) => {
+                    let (a, b) = (wires[i], wires[j]);
+                    wires[i] = a.min(b);
+                    wires[j] = a.max(b);
+                }
+                Step::ReturnIfSpread(i, j) => found |= at_least_ten(wires[i], wires[j]),
+            }
+        }
+        found | at_least_ten(wires[0], wires[3])
+    }
 }
 
 pub(crate) mod sealed {
@@ -82,11 +99,34 @@ impl sealed::Mode for Adaptive {
     const FIXED: bool = false;
 }
 
-/// Every input takes the same number of guest steps.
+/// Every input takes the same number of guest steps. The fixed schedule is
+/// a source-level property and makes no guarantee about machine timing.
 #[derive(Debug)]
 pub struct Oblivious;
 impl sealed::Mode for Oblivious {
     const FIXED: bool = true;
+}
+
+/// A host declaration that both readings and frequencies are public.
+/// Sealed batches cannot feed the optimiser. The host remains responsible
+/// for the provenance of any raw values it supplies.
+///
+/// ```compile_fail,E0308
+/// use newlang::{farm::{Disclosure, WeighIn}, spread::PublicWorkload};
+/// let batch = WeighIn::new([55; 4], Disclosure::Private);
+/// let _ = PublicWorkload::new(&[(batch, 1)]);
+/// ```
+#[derive(Clone, Copy)]
+pub struct PublicWorkload<'a>(&'a [(Values, usize)]);
+
+impl<'a> PublicWorkload<'a> {
+    pub fn new(frequencies: &'a [(Values, usize)]) -> Self {
+        Self(frequencies)
+    }
+
+    pub fn frequencies(self) -> &'a [(Values, usize)] {
+        self.0
+    }
 }
 
 /// A synthetic execution, never taken from a private batch.
@@ -131,8 +171,9 @@ impl Checked<Adaptive> {
 impl Checked<Oblivious> {
     /// Admit or refuse the whole run independently of all four weights.
     pub fn run(&self, input: Values, fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+        // Equal inputs reach the end, so the maximum is the full program length.
         fuel.reserve(self.max)?;
-        self.program.execute(input, &mut Fuel::new(self.max))
+        Ok(self.program.execute_fixed(input))
     }
 }
 
@@ -173,6 +214,16 @@ pub fn verify<M: sealed::Mode>(program: &Program) -> Result<Checked<M>, Violatio
         if result != (hi - lo >= THRESHOLD) {
             return Err(Violation::WrongFlag(trace));
         }
+        if M::FIXED {
+            let fixed = program.execute_fixed(input);
+            if fixed != result {
+                return Err(Violation::WrongFlag(Trace {
+                    input,
+                    result: fixed,
+                    work: program.0.len(),
+                }));
+            }
+        }
         if shortest.is_none_or(|s| work < s.work) {
             shortest = Some(trace);
         }
@@ -195,6 +246,21 @@ pub fn verify<M: sealed::Mode>(program: &Program) -> Result<Checked<M>, Violatio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_schedule_preserves_every_probe_and_the_final_test() {
+        // The probes cover pairs missed by the final 03 check. Although the
+        // flag agrees, the original variable-work program stays inadmissible.
+        let program: Program = "01 23 ?01 ?23 ?12".parse().unwrap();
+        for input in representatives() {
+            let reference = program.execute(input, &mut Fuel::new(5)).unwrap();
+            assert_eq!(program.execute_fixed(input), reference, "{input:?}");
+        }
+        assert!(matches!(
+            verify::<Oblivious>(&program),
+            Err(Violation::VariableWork { .. })
+        ));
+    }
 
     #[test]
     fn gap_classes_are_distinct_and_cover_all_orderings() {

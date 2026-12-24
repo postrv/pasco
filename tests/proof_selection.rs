@@ -1,5 +1,6 @@
 use newlang::Fuel;
-use newlang::evolution::Cost;
+use newlang::evolution::{Cost, CostImprovement, Declined, ProofService, Refusal, Rejected};
+use newlang::proof::wire::encode_upgrade;
 use newlang::proof::{Merge, ProofError, Rewrite::*, Selection, VerifyFuel};
 use newlang::tags::{
     Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Sheep, Tag,
@@ -127,25 +128,27 @@ fn even_a_valid_round_trip_proof_must_fit_the_verification_budget() {
 
 #[test]
 fn the_owner_sets_the_budget_objective_and_migration_boundary() {
-    use newlang::evolution::{CostImprovement, ProofService, Refusal, Rejected};
-
-    let mut check = VerifyFuel::new(7 + 11 + 7 + 7);
+    let padded = [Merge(0, 0), SCAN[0], SCAN[1], SCAN[2]];
+    let large = encode_upgrade::<MinSheepCanonical, 4>(1, &padded, &[]).unwrap();
+    let balanced = encode_upgrade::<MinSheepCanonical, 4>(1, &TREE, &[AssocRight(1)]).unwrap();
+    let mut check = VerifyFuel::new(7 + 11 + 7 + 7 + 2 + large.len() + balanced.len());
     let mut service =
         ProofService::<MinSheepCanonical, 4>::deploy(&SCAN, 3, CostImprovement::Work, &mut check)
             .unwrap();
     let mut delegate = service.auto_upgrade(&mut check);
-    let padded = [Merge(0, 0), SCAN[0], SCAN[1], SCAN[2]];
+    assert_eq!(delegate.try_upgrade(&large), Err(Declined));
+    // This valid proof saves depth but the owner asked for a work saving.
+    assert_eq!(delegate.try_upgrade(&balanced), Err(Declined));
     assert_eq!(
-        delegate.try_upgrade(&padded, &[]),
-        Err(Rejected::WorkLimit {
+        service.refusals().front().unwrap().reason,
+        Rejected::WorkLimit {
             needed: 4,
             limit: 3
-        })
+        }
     );
-    // This valid proof saves depth but the owner asked for a work saving.
     assert!(matches!(
-        delegate.try_upgrade(&TREE, &[AssocRight(1)]),
-        Err(Rejected::Step(Refusal::Cost { .. }))
+        service.refusals().back().unwrap().reason,
+        Rejected::Step(Refusal::Cost { .. })
     ));
     assert_eq!(service.cost().depth, 3);
     assert!(matches!(
@@ -156,6 +159,7 @@ fn the_owner_sets_the_budget_objective_and_migration_boundary() {
         let _cancelled = service.authorize_migration(&TREE, &mut check).unwrap();
     }
     assert_eq!(service.epoch(), 0);
+    assert_eq!(service.revision(), 1);
     assert_eq!(service.cost().depth, 3);
     assert_eq!(check.remaining(), 0);
     assert!(matches!(
@@ -166,9 +170,9 @@ fn the_owner_sets_the_budget_objective_and_migration_boundary() {
 
 #[test]
 fn delegated_proposals_share_fuel_and_use_the_current_incumbent() {
-    use newlang::evolution::{CostImprovement, ProofService, Rejected};
-
-    let mut check = VerifyFuel::new(7 + 11 + 11);
+    let frame = encode_upgrade::<MinSheepIndependent, 4>(1, &TREE, &[AssocRight(1)]).unwrap();
+    let updated = encode_upgrade::<MinSheepIndependent, 4>(2, &TREE, &[AssocRight(1)]).unwrap();
+    let mut check = VerifyFuel::new(7 + 2 * (1 + frame.len() + 11));
     let mut service = ProofService::<MinSheepIndependent, 4>::deploy(
         &SCAN,
         3,
@@ -177,15 +181,16 @@ fn delegated_proposals_share_fuel_and_use_the_current_incumbent() {
     )
     .unwrap();
     let mut delegate = service.auto_upgrade(&mut check);
-    let proof = [AssocRight(1)];
-    assert_eq!(delegate.try_upgrade(&TREE, &proof), Ok(()));
+    assert_eq!(delegate.try_upgrade(&frame), Ok(()));
+    assert_eq!(delegate.try_upgrade(&updated), Err(Declined));
+    assert_eq!(delegate.try_upgrade(&updated), Err(Declined));
     assert_eq!(
-        delegate.try_upgrade(&TREE, &proof),
-        Err(Rejected::Proof(ProofError::BadCertificate))
+        service.refusals().front().unwrap().reason,
+        Rejected::Proof(ProofError::BadCertificate)
     );
     assert_eq!(
-        delegate.try_upgrade(&TREE, &proof),
-        Err(Rejected::Proof(ProofError::Exhausted))
+        service.refusals().back().unwrap().reason,
+        Rejected::Proof(ProofError::Exhausted)
     );
     assert_eq!(service.cost().depth, 2);
     assert_eq!(service.epoch(), 0);

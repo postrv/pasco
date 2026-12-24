@@ -16,7 +16,7 @@ pub struct Sheep {
 }
 
 /// The host normalizes public identities before the guest sees any wires.
-pub struct Flock<const N: usize = 4>([Sheep; N]);
+pub struct Flock<const N: usize = 4>(Box<[Sheep; N]>);
 
 impl<const N: usize> Flock<N> {
     pub(crate) fn by_tag(&self) -> &[Sheep; N] {
@@ -27,15 +27,30 @@ impl<const N: usize> Flock<N> {
 impl<const N: usize> TryFrom<[Sheep; N]> for Flock<N> {
     type Error = &'static str;
 
-    fn try_from(mut sheep: [Sheep; N]) -> Result<Self, Self::Error> {
-        if N == 0 {
-            return Err("a flock must contain at least one sheep");
+    fn try_from(sheep: [Sheep; N]) -> Result<Self, Self::Error> {
+        Self::try_from(&sheep)
+    }
+}
+
+impl<const N: usize> TryFrom<&[Sheep; N]> for Flock<N> {
+    type Error = &'static str;
+
+    fn try_from(input: &[Sheep; N]) -> Result<Self, Self::Error> {
+        if !(1..=crate::proof::MAX_WIDTH).contains(&N) {
+            return Err("unsupported flock width");
         }
+        let mut sheep = crate::proof::reserved(N).map_err(|_| "cannot reserve flock")?;
+        sheep.extend_from_slice(input);
         sheep.sort_unstable_by_key(|s| s.tag);
         if sheep.windows(2).any(|pair| pair[0].tag == pair[1].tag) {
             return Err("each sheep must have a unique ear tag");
         }
-        Ok(Self(sheep))
+        Ok(Self(
+            sheep
+                .into_boxed_slice()
+                .try_into()
+                .map_err(|_| "invalid width")?,
+        ))
     }
 }
 
@@ -91,15 +106,15 @@ impl Selector {
         }
     }
 
-    fn winner(&self, flock: &Flock) -> Sheep {
-        let select = |plan: &Plan| plan.evaluate_by(flock.0, |s| s.kg)[0];
+    fn winner(&self, flock: &[Sheep; 4]) -> Sheep {
+        let select = |plan: &Plan| plan.evaluate_by(*flock, |s| s.kg)[0];
         let first = select(&self.first);
         let Some(choice) = &self.choice else {
             return first;
         };
         let second = select(&choice.second);
         let (i, j) = choice.pair;
-        if flock.0[i].kg < flock.0[j].kg {
+        if flock[i].kg < flock[j].kg {
             first
         } else {
             second
@@ -108,10 +123,10 @@ impl Selector {
 
     // Rank witnesses use tag i on wire i. The guest cannot inspect tag values.
     fn witness(&self, weights: Values) -> Witness {
-        let flock = Flock(std::array::from_fn(|i| Sheep {
+        let flock = std::array::from_fn(|i| Sheep {
             tag: Tag(i as u16),
             kg: weights[i],
-        }));
+        });
         Witness {
             weights,
             winner: self.winner(&flock).tag.0 as usize,
@@ -244,7 +259,7 @@ pub struct Checked<C: Contract> {
 impl<C: Contract> Checked<C> {
     pub fn run(&self, flock: &Flock, fuel: &mut Fuel) -> Result<C::Output, OutOfFuel> {
         fuel.reserve(self.selector.cost())?;
-        Ok(C::observe(self.selector.winner(flock)))
+        Ok(C::observe(self.selector.winner(flock.by_tag())))
     }
 
     pub fn selector(&self) -> &Selector {

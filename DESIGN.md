@@ -164,7 +164,9 @@ their absolute gap reaches 10. Otherwise execution continues. At the end
 the host checks the gap between wires 0 and 3, just as it would for an
 extrema result. This final check is outside guest fuel accounting.
 
-The public workload has seven batches of type A and one of type B. The
+The optimizer accepts a `PublicWorkload`. Its creator declares both readings
+and frequencies public. Sealed batches have no conversion to this type.
+The example workload has seven batches of type A and one of type B. The
 search ranks seven verified programs by total work on this workload.
 The winner is `?01 01 23 02 13`.
 
@@ -220,9 +222,18 @@ classification. Neither mode promises constant CPU time.
 The key reads that batch's endpoints from a `Finding` or Boolean from a
 `Review`. Another batch with identical readings has a different key.
 `WeighIn::new` issues no read key. The host can still attempt to post an
-approved flag using a board permit. Both result types carry the original
-disclosure rule and use the same single slot. A key does not change the
-rule, and a permit does not grant raw read access.
+approved flag using a board permit. The batch owner names one destination
+with `board.disclosure()`. The board and policy retain the same identity.
+Findings and reviews from every evaluation share one release allowance.
+A wrong board or occupied slot consumes no allowance. The successful post
+takes the batch's allowance and the board's only slot under an exclusive
+board borrow. A new permit grants neither another release nor read access.
+
+`PrivateFlock::owned` moves a normalized flock behind an opaque handle.
+Selection returns a sealed result readable only with the matching batch
+key. A board accepts no tagged selection. Host code that owns raw input
+can still make copies before sealing it and is responsible for classifying
+any public telemetry.
 
 ## Proof-carrying upgrades
 
@@ -261,8 +272,8 @@ concatenation. Induction gives a fixed priority order, independent of the
 weights of heavier sheep. One surviving wire proves full coverage. For
 `MinSheepCanonical`, the host additionally requires every rank on the
 left to precede every rank on the right. The smallest rank is already
-the live wire index, so storing the greatest rank suffices. Distinct
-`u16` tags allow 1 to 65,536 sheep.
+the live wire index, so storing the greatest rank suffices. The host
+caps all variable-width proofs at 4,096 sheep with distinct `u16` tags.
 
 For an upgrade the proposer specifies local edits to the live schedule.
 Write `a ⊓ b` for the left-biased minimum.
@@ -334,12 +345,13 @@ K = 100 conveys no right to ask that question of a private batch.
 
 `VerifyFuel` is separate from execution `Fuel`. The checker adds lengths
 with checked arithmetic and reserves the full charge before allocation
-or traversal. An unaffordable request leaves the balance unchanged. An
-invalid proof after reservation spends the charge. Service work ceilings
-can reject a proposal by length alone.
+or traversal. A failed reservation leaves earlier charges in place.
+An invalid proof after reservation spends the charge. Service work
+ceilings can reject a decoded proposal by length alone.
 
 | Request | Verification units | 16-sheep example |
 | --- | --- | ---: |
+| Receive one bounded frame | 1 + byte length | 1 + 132 = 133 for the balanced tree |
 | Deploy or migrate a reduction | N + merges | 31 |
 | Replay an upgrade | N + incumbent merges + candidate merges + edits | 16 + 15 + 15 + 17 = 63 |
 | Check spread | N + instructions, one claim per instruction | 38 fixed, 39 adaptive |
@@ -347,9 +359,62 @@ can reject a proposal by length alone.
 The 17 rotations shorten the longest dependency chain from 15 to 4.
 The interpreter executes all 15 merges sequentially. Depth models
 available parallelism. These units bound checker work up to constant
-factors and exclude proposal generation, transport, tag normalization
-and the number of times a caller can request a check. A production host
-would need separate limits on those costs and on memory.
+factors. Proposal generation, transport and tag normalization are
+separate host costs.
+
+### Host boundary and revision history
+
+Only [framed bytes](src/proof/wire.rs) enter a delegated proof upgrade.
+The slice-based APIs remain available to trusted Rust for local checking.
+Each funded submission spends one unit before any size check. The decoder
+caps frame length, reserves one unit per byte, checks header counts and
+requires an exact payload length before allocating. It rejects unknown
+opcodes, versions and trailing data. The owner fixes observation, width
+and cost policy separately. Spread frames use the same decoder and the
+host supplies both K and the required execution mode.
+
+All integers are little endian. A 21-byte header holds `NLG1`, a one-byte
+kind, 16-bit width and parameter, a 64-bit expected parent revision and
+two 16-bit counts. For selection the parameter identifies the observation,
+each merge uses two 16-bit indices and each rewrite uses an opcode byte
+and a 16-bit slot. For spread the parameter is K, the revision is zero
+and each step carries an opcode, two indices and two coverage counts.
+The limits are 4,096 wires, 16,384 instructions and 65,535 rewrites.
+
+A proposer receives only success or `Declined`. The owner retains the
+latest 32 structured refusals. This bounds diagnostic storage. The
+decision itself is observable, and an empty balance cannot pay for calls.
+Transport size, rate limiting and scheduling remain host responsibilities.
+
+The [proof service](src/evolution/certified.rs) records each deployment,
+automatic upgrade, committed migration and rollback. Record identity is
+the exact canonical byte sequence. `NLR1`, action and cost objective
+precede six 64-bit fields (parent revision, epoch, anchor revision, work
+limit, work, depth) and the canonical frame. Indexes refer to previous
+records in the same immutable prefix. The initial revision is 1. A
+migration starts a new epoch. Owner rollback restores only the current
+epoch's verified anchor and appends a fresh revision, so an earlier
+frame stays stale even if the same program returns. All fallible work
+finishes before installation. The 128-entry ledger reserves room for
+rollback after an automatic change and refuses changes at capacity.
+
+These bytes support exact comparison within this in-memory experiment.
+The design supplies no authentication, durable storage, cross-service
+replay protection or recovery after process loss.
+
+### Bounded execution
+
+Proof interpreters borrow inputs and use fallible, width-bounded heap
+scratch. Execution fuel measures guest instructions. Scratch is bounded
+separately. The proof path uses checked wire access and rejects invalid
+widths, and Clippy checks production proof modules for indexing, unwrap,
+expect and explicit panic. The two fixed-work spread interpreters write
+both comparison outputs and accumulate probe results with bitwise OR.
+The certified interpreter visits a public prefix fixed at verification
+time, including for K = 0. Only adaptive execution can stop based on
+private-looking raw values, which the host must first classify as public.
+These are source and guest-trace properties. Compiler output, CPU timing,
+allocator behavior and other system activity remain outside this model.
 
 ### Checking the checker
 

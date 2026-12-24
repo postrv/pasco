@@ -106,7 +106,8 @@ cargo run --example proofs
 
 The [proposer](examples/proofs.rs) sends the host a balanced tree and 17
 local rewrites of the live scan. The [checker](src/proof.rs) accepts the
-upgrade with 63 units of verification fuel. It preserves which sheep wins
+upgrade with 133 units for admission and decoding plus 63 for proof
+replay. It preserves which sheep wins
 every tie. Both programs spend 15 comparisons, while the longest chain of
 dependent comparisons falls from 15 to 4.
 
@@ -124,6 +125,40 @@ takes 1 to 23. The [symbolic checker](src/proof/spread.rs) verifies them in
 The [proof rules](DESIGN.md#proof-carrying-upgrades) explain what each unit
 pays for, why the rewrites preserve ties and which correct programs the
 checker can miss.
+
+## Where does an agent submit a proposal?
+
+The owner lends a `ProofAutoUpgrade` handle. Its only operation takes
+bounded [proposal bytes](src/proof/wire.rs). Every funded attempt pays
+one unit and every decoded byte costs one more. Only the owner can see
+the reason for a refusal, commit a migration or roll back a change.
+
+```rust
+use newlang::evolution::{CostImprovement, Declined, ProofService};
+use newlang::proof::{Merge, Rewrite, VerifyFuel, wire::encode_upgrade};
+use newlang::tags::MinSheepIndependent;
+
+let mut fuel = VerifyFuel::new(200);
+let scan = [Merge(0, 1), Merge(0, 2), Merge(0, 3)];
+let mut service = ProofService::<MinSheepIndependent, 4>::deploy(
+    &scan, 3, CostImprovement::Depth, &mut fuel,
+).unwrap();
+let tree = [Merge(0, 1), Merge(2, 3), Merge(0, 2)];
+let frame = encode_upgrade::<MinSheepIndependent, 4>(
+    service.revision(), &tree, &[Rewrite::AssocRight(1)],
+).unwrap();
+
+service.auto_upgrade(&mut fuel).try_upgrade(&frame).unwrap();
+assert_eq!(service.cost().depth, 2);
+service.rollback().unwrap();
+assert_eq!(service.cost().depth, 3);
+assert_eq!(service.auto_upgrade(&mut fuel).try_upgrade(&frame), Err(Declined));
+assert_eq!(service.history().len(), 3);
+```
+
+[The ledger](src/evolution/certified.rs) stores exact canonical record
+bytes in memory. Rollback appends a revision. The [policy tests](tests/security.rs)
+cover admission, frame validation, ownership of history and stale revisions.
 
 ## What a client depends on
 
@@ -195,9 +230,9 @@ guest language has no I/O, callbacks, clock or way to name a board.
 | --- | --- |
 | May the proposal replace the incumbent? | `try_improve` checks the same contract and requires strictly lower cost. A failed proposal leaves the incumbent intact. |
 | Can this private batch run? | `Fuel` reserves the entire known cost up front. A refusal leaves the balance untouched. Search has its own check limit. |
-| Where can a result go? | A `Permit<'_>` borrows a particular board exclusively. Posting consumes the permit. |
+| Where can a result go? | `board.disclosure()` names the only destination. A post also consumes a permit for that board. |
 | Who can inspect a result? | `WeighIn::owned` issues a batch-specific `OwnerKey`. It reads the range from a `Finding` or the flag from a `Review`. The key cannot authorize a post. |
-| How much can happen? | Only the approved predicate may be posted for a batch marked `ReviewFlag`. Both true and false fill the board's single slot. A new permit cannot overwrite it. |
+| How much can happen? | Each approved batch can release one flag across all its evaluations. Both true and false fill the board's single slot. |
 
 Allowing the optimizer to choose *any* Boolean would let it reveal an
 arbitrary bit of a reading. Even the choice to post only sometimes can convey
@@ -207,8 +242,7 @@ shows how the issue extends to general control flow.
 
 The trust boundary is the submitted plan and any accompanying proof data.
 Native Rust, the checker, the implication above and the host remain
-trusted. The board is in memory and
-its limit applies per instance. The example does not isolate arbitrary Rust,
+trusted. The batch quota and board slot are both in memory. The example does not isolate arbitrary Rust,
 model timing channels, restrict the host from creating more boards, or
 guarantee delivery across a crash. Rust ownership helps implement the policy.
 The restricted instruction set is what confines proposals.

@@ -2,7 +2,10 @@
 //! implementation. Only the first two apply to a new epoch's initial program.
 
 mod certified;
-pub use certified::{ProofAutoUpgrade, ProofMigrationPermit, ProofService};
+pub use certified::{
+    Action, Declined, MAX_RECORDS, ProofAutoUpgrade, ProofMigrationPermit, ProofService, Record,
+    RefusedProposal,
+};
 
 use crate::tags::{Checked, Contract, Flock, Selector, Violation, verify};
 use crate::{Fuel, OutOfFuel, Plan};
@@ -124,6 +127,8 @@ pub enum Rejected {
     Step(Refusal),
     Anchor(Refusal),
     EpochExhausted,
+    LedgerFull,
+    NoReplacement,
 }
 
 fn check_limit(needed: usize, limit: usize) -> Result<(), Rejected> {

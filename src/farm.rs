@@ -1,38 +1,63 @@
 //! A trusted host for a private weigh-in. The guest language has no I/O.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-use crate::proof::spread::Checked as Certified;
+use crate::evolution::ProofService;
+use crate::proof::{
+    MAX_WIDTH, ProofError, RunError, SelectionContract, reserved, spread::Checked as Certified,
+};
 use crate::spread::{Checked, Oblivious, THRESHOLD, at_least_ten};
+use crate::tags::Flock;
 use crate::{Extrema4, Fuel, OutOfFuel, Verified};
 
-#[derive(Clone, Copy)]
+/// An opaque destination issued by a particular noticeboard.
+#[derive(Clone)]
+pub struct BoardId(Arc<()>);
+
+#[derive(Clone)]
 pub enum Disclosure {
     Private,
-    /// May reveal whether the heaviest and lightest differ by at least 10 kg.
-    ReviewFlag,
+    /// May release one flag to this board, across all evaluations of this batch.
+    ReviewFlag(BoardId),
+}
+
+struct Batch {
+    disclosure: Disclosure,
+    released: AtomicBool,
+}
+
+impl Batch {
+    fn new(disclosure: Disclosure) -> Arc<Self> {
+        Arc::new(Self {
+            disclosure,
+            released: AtomicBool::new(false),
+        })
+    }
 }
 
 /// The owner attaches a disclosure rule when supplying the readings.
 pub struct WeighIn<const N: usize = 4> {
-    kg: [u16; N],
-    batch: Arc<Disclosure>,
+    kg: Box<[u16; N]>,
+    batch: Arc<Batch>,
 }
 
 /// The verified range. Only the batch owner can inspect its endpoints.
 pub struct Finding {
     range: (u16, u16),
-    batch: Arc<Disclosure>,
+    batch: Arc<Batch>,
 }
 
 /// A certified threshold result carrying the original disclosure rule.
 pub struct Review {
     flag: bool,
-    batch: Arc<Disclosure>,
+    batch: Arc<Batch>,
 }
 
 /// Read access to one batch. Allocation identity distinguishes even identical inputs.
-pub struct OwnerKey(Arc<Disclosure>);
+pub struct OwnerKey(Arc<Batch>);
 
 impl OwnerKey {
     pub fn read(&self, finding: &Finding) -> Option<(u16, u16)> {
@@ -42,20 +67,77 @@ impl OwnerKey {
     pub fn read_review(&self, review: &Review) -> Option<bool> {
         Arc::ptr_eq(&self.0, &review.batch).then_some(review.flag)
     }
+
+    pub fn read_selection<T: Copy>(&self, selected: &Selected<T>) -> Option<T> {
+        Arc::ptr_eq(&self.0, &selected.batch).then_some(selected.value)
+    }
+}
+
+/// A normalized flock sealed for owner-only selection.
+pub struct PrivateFlock<const N: usize = 4> {
+    flock: Flock<N>,
+    batch: Arc<Batch>,
+}
+
+/// Only the corresponding owner key may reveal this result.
+///
+/// ```compile_fail,E0308
+/// use newlang::{farm::{Noticeboard, Selected}, tags::Tag};
+/// fn publish(board: &mut Noticeboard, winner: &Selected<Tag>) {
+///     let _ = board.permit().post_review(winner);
+/// }
+/// ```
+pub struct Selected<T> {
+    value: T,
+    batch: Arc<Batch>,
+}
+
+impl<const N: usize> PrivateFlock<N> {
+    pub fn owned(flock: Flock<N>) -> (Self, OwnerKey) {
+        let batch = Batch::new(Disclosure::Private);
+        let key = OwnerKey(Arc::clone(&batch));
+        (Self { flock, batch }, key)
+    }
+
+    pub fn select<C: SelectionContract>(
+        &self,
+        service: &ProofService<C, N>,
+        fuel: &mut Fuel,
+    ) -> Result<Selected<C::Output>, RunError> {
+        Ok(Selected {
+            value: service.run(&self.flock, fuel)?,
+            batch: Arc::clone(&self.batch),
+        })
+    }
 }
 
 impl<const N: usize> WeighIn<N> {
-    pub fn new(kg: [u16; N], disclosure: Disclosure) -> Self {
-        Self {
-            kg,
-            batch: Arc::new(disclosure),
+    pub fn try_new(kg: &[u16; N], disclosure: Disclosure) -> Result<Self, ProofError> {
+        if !(1..=MAX_WIDTH).contains(&N) {
+            return Err(ProofError::InvalidWidth);
         }
+        let mut copy = reserved(N)?;
+        copy.extend_from_slice(kg);
+        let kg = copy
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| ProofError::InvalidWidth)?;
+        Ok(Self {
+            kg,
+            batch: Batch::new(disclosure),
+        })
     }
 
-    pub fn owned(kg: [u16; N], disclosure: Disclosure) -> (Self, OwnerKey) {
-        let input = Self::new(kg, disclosure);
-        let key = OwnerKey(Arc::clone(&input.batch));
-        (input, key)
+    pub fn try_owned(
+        kg: &[u16; N],
+        disclosure: Disclosure,
+    ) -> Result<(Self, OwnerKey), ProofError> {
+        Ok(Self::try_new(kg, disclosure)?.with_key())
+    }
+
+    fn with_key(self) -> (Self, OwnerKey) {
+        let key = OwnerKey(Arc::clone(&self.batch));
+        (self, key)
     }
 
     /// The farm fixes both the disclosure predicate and the cost policy.
@@ -77,22 +159,33 @@ impl<const N: usize> WeighIn<N> {
         &self,
         program: &Certified<N, THRESHOLD, Oblivious>,
         fuel: &mut Fuel,
-    ) -> Result<Review, OutOfFuel> {
+    ) -> Result<Review, RunError> {
         Ok(Review {
-            flag: program.run(self.kg, fuel)?,
+            flag: program.run(&self.kg, fuel)?,
             batch: Arc::clone(&self.batch),
         })
     }
 }
 
 impl WeighIn<4> {
+    pub fn new(kg: [u16; 4], disclosure: Disclosure) -> Self {
+        Self {
+            kg: Box::new(kg),
+            batch: Batch::new(disclosure),
+        }
+    }
+
+    pub fn owned(kg: [u16; 4], disclosure: Disclosure) -> (Self, OwnerKey) {
+        Self::new(kg, disclosure).with_key()
+    }
+
     pub fn assess(
         &self,
         program: &Verified<Extrema4>,
         fuel: &mut Fuel,
     ) -> Result<Finding, OutOfFuel> {
         Ok(Finding {
-            range: program.run(self.kg, fuel)?,
+            range: program.run(*self.kg, fuel)?,
             batch: Arc::clone(&self.batch),
         })
     }
@@ -111,7 +204,7 @@ impl WeighIn<4> {
         fuel: &mut Fuel,
     ) -> Result<Review, OutOfFuel> {
         Ok(Review {
-            flag: program.run(self.kg, fuel)?,
+            flag: program.run(*self.kg, fuel)?,
             batch: Arc::clone(&self.batch),
         })
     }
@@ -119,15 +212,23 @@ impl WeighIn<4> {
 
 /// One in-memory slot. Issuing a permit requires exclusive access to this board.
 #[derive(Default)]
-pub struct Noticeboard(Option<bool>);
+pub struct Noticeboard {
+    identity: Arc<()>,
+    posted: Option<bool>,
+}
 
 impl Noticeboard {
+    /// Let an owner name this destination when creating a batch.
+    pub fn disclosure(&self) -> Disclosure {
+        Disclosure::ReviewFlag(BoardId(Arc::clone(&self.identity)))
+    }
+
     pub fn permit(&mut self) -> Permit<'_> {
         Permit(self)
     }
 
     pub fn posted(&self) -> Option<bool> {
-        self.0
+        self.posted
     }
 }
 
@@ -146,6 +247,8 @@ pub struct Permit<'a>(&'a mut Noticeboard);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Denied {
     Private,
+    WrongBoard,
+    AlreadyReleased,
     AlreadyPosted,
 }
 
@@ -153,23 +256,32 @@ impl Permit<'_> {
     pub fn post(self, finding: &Finding) -> Result<(), Denied> {
         // Extrema4 guarantees lo <= hi.
         let (lo, hi) = finding.range;
-        self.commit(*finding.batch, at_least_ten(lo, hi))
+        self.commit(&finding.batch, at_least_ten(lo, hi))
     }
 
     pub fn post_review(self, review: &Review) -> Result<(), Denied> {
-        self.commit(*review.batch, review.flag)
+        self.commit(&review.batch, review.flag)
     }
 
     /// The only public release point. Both true and false take one slot.
-    fn commit(self, disclosure: Disclosure, flag: bool) -> Result<(), Denied> {
-        if matches!(disclosure, Disclosure::Private) {
+    fn commit(self, batch: &Batch, flag: bool) -> Result<(), Denied> {
+        let Disclosure::ReviewFlag(destination) = &batch.disclosure else {
             return Err(Denied::Private);
-        }
+        };
         let board = self.0;
-        if board.0.is_some() {
+        if !Arc::ptr_eq(&board.identity, &destination.0) {
+            return Err(Denied::WrongBoard);
+        }
+        // Only this board can consume this batch's release, and the permit
+        // holds an exclusive borrow of it throughout the checks and commit.
+        if batch.released.load(Ordering::Relaxed) {
+            return Err(Denied::AlreadyReleased);
+        }
+        if board.posted.is_some() {
             return Err(Denied::AlreadyPosted);
         }
-        board.0 = Some(flag);
+        batch.released.store(true, Ordering::Relaxed);
+        board.posted = Some(flag);
         Ok(())
     }
 }

@@ -88,24 +88,46 @@ fn only_the_matching_owner_can_read_a_private_result() {
 }
 
 #[test]
-fn posting_either_result_claims_the_same_slot_even_for_false() {
+fn one_batch_shares_one_release_across_all_results_even_for_false() {
+    use newlang::proof::{
+        VerifyFuel,
+        spread::{self, Step::Compare},
+    };
+    let steps = [Compare(0, 1), Compare(2, 3), Compare(0, 2), Compare(1, 3)];
+    let claims = spread::propose::<4>(&steps).unwrap();
+    let certified =
+        spread::verify::<4, 10, Oblivious>(&steps, &claims, &mut VerifyFuel::new(8)).unwrap();
     let extrema = newlang::verify::<Extrema4>(&EXTREMA.parse().unwrap()).unwrap();
     let fixed = fixed_review();
-    for (batch, expected) in [(EARLY, true), ([50, 59, 55, 55], false)] {
-        let batch = WeighIn::new(batch, Disclosure::ReviewFlag);
-        let mut fuel = Fuel::new(8);
-        let review = batch.review(&fixed, &mut fuel).unwrap();
-        let finding = batch.assess(&extrema, &mut fuel).unwrap();
-        let mut board = Noticeboard::default();
-        assert_eq!(board.permit().post_review(&review), Ok(()));
-        assert_eq!(board.permit().post(&finding), Err(Denied::AlreadyPosted));
-        assert_eq!(board.posted(), Some(expected));
-        let mut other = Noticeboard::default();
-        assert_eq!(other.permit().post(&finding), Ok(()));
-        assert_eq!(
-            other.permit().post_review(&review),
-            Err(Denied::AlreadyPosted)
-        );
-        assert_eq!(other.posted(), Some(expected));
+    for (values, expected) in [(EARLY, true), ([50, 59, 55, 55], false)] {
+        for review_first in [true, false] {
+            let mut board = Noticeboard::default();
+            let mut other = Noticeboard::default();
+            let (batch, owner) = WeighIn::owned(values, board.disclosure());
+            let mut fuel = Fuel::new(12);
+            let review = batch.review(&fixed, &mut fuel).unwrap();
+            let finding = batch.assess(&extrema, &mut fuel).unwrap();
+            assert_eq!(other.permit().post_review(&review), Err(Denied::WrongBoard));
+            if review_first {
+                assert_eq!(board.permit().post_review(&review), Ok(()));
+                assert_eq!(board.permit().post(&finding), Err(Denied::AlreadyReleased));
+            } else {
+                assert_eq!(board.permit().post(&finding), Ok(()));
+                assert_eq!(
+                    board.permit().post_review(&review),
+                    Err(Denied::AlreadyReleased)
+                );
+            }
+            // A new result from a different checker still belongs to this batch.
+            let fresh = batch.review_certified(&certified, &mut fuel).unwrap();
+            assert_eq!(
+                board.permit().post_review(&fresh),
+                Err(Denied::AlreadyReleased)
+            );
+            assert_eq!(other.permit().post_review(&fresh), Err(Denied::WrongBoard));
+            assert_eq!(other.posted(), None);
+            assert_eq!(board.posted(), Some(expected));
+            assert_eq!(owner.read_review(&fresh), Some(expected));
+        }
     }
 }

@@ -3,14 +3,35 @@
 
 use std::marker::PhantomData;
 
-use super::{ProofError, VerifyFuel, reserved};
-use crate::{Fuel, OutOfFuel, spread::sealed::Mode};
+use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, reserved};
+use crate::{Fuel, spread::sealed::Mode};
 
 /// Both operations require i < j < N. A successful probe returns true immediately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Compare(usize, usize),
     Probe(usize, usize),
+}
+
+impl Step {
+    fn pair<T>(self, wires: &mut [T]) -> Option<[&mut T; 2]> {
+        let (Self::Compare(i, j) | Self::Probe(i, j)) = self;
+        if i >= j {
+            return None;
+        }
+        wires.get_disjoint_mut([i, j]).ok()
+    }
+
+    fn execute(self, wires: &mut [u16], threshold: u16) -> Result<bool, RunError> {
+        let [a, b] = self.pair(wires).ok_or(RunError::InvalidProgram)?;
+        match self {
+            Step::Compare(..) => {
+                (*a, *b) = ((*a).min(*b), (*a).max(*b));
+                Ok(false)
+            }
+            Step::Probe(..) => Ok(a.abs_diff(*b) >= threshold),
+        }
+    }
 }
 
 /// After a comparison, how many original sources are covered by the low
@@ -21,10 +42,17 @@ pub struct Claim {
     pub max: usize,
 }
 
-fn initial(width: usize) -> Result<Vec<Claim>, ProofError> {
-    if width == 0 {
+fn check_size(width: usize, steps: usize) -> Result<(), ProofError> {
+    if !(1..=MAX_WIDTH).contains(&width) {
         return Err(ProofError::InvalidWidth);
     }
+    if steps > MAX_STEPS {
+        return Err(ProofError::TooLarge);
+    }
+    Ok(())
+}
+
+fn initial(width: usize) -> Result<Vec<Claim>, ProofError> {
     let mut wires = reserved(width)?;
     wires.resize(width, Claim { min: 1, max: 1 });
     Ok(wires)
@@ -35,23 +63,21 @@ fn initial(width: usize) -> Result<Vec<Claim>, ProofError> {
 // The dual invariant holds for maxima. Merging never copies tokens, so each
 // family still sums to N and neither addition can overflow.
 fn advance(wires: &mut [Claim], step: Step) -> Result<Claim, ProofError> {
-    let (Step::Compare(i, j) | Step::Probe(i, j)) = step;
-    if i >= j || j >= wires.len() {
-        return Err(ProofError::InvalidWire);
-    }
+    let [low, high] = step.pair(wires).ok_or(ProofError::InvalidWire)?;
     if matches!(step, Step::Probe(..)) {
         return Ok(Claim { min: 0, max: 0 });
     }
-    let min = wires[i].min + wires[j].min;
-    let max = wires[i].max + wires[j].max;
-    wires[i] = Claim { min, max: 0 };
-    wires[j] = Claim { min: 0, max };
+    let min = low.min + high.min;
+    let max = low.max + high.max;
+    *low = Claim { min, max: 0 };
+    *high = Claim { min: 0, max };
     Ok(Claim { min, max })
 }
 
 /// Unmetered helper for the proposer. Only verification can turn this
 /// trace and the corresponding program into an executable plan.
 pub fn propose<const N: usize>(program: &[Step]) -> Result<Vec<Claim>, ProofError> {
+    check_size(N, program.len())?;
     let mut wires = initial(N)?;
     let mut claims = reserved(program.len())?;
     for &step in program {
@@ -75,6 +101,7 @@ pub fn verify<const N: usize, const K: u16, M: Mode>(
     certificate: &[Claim],
     fuel: &mut VerifyFuel,
 ) -> Result<Checked<N, K, M>, ProofError> {
+    check_size(N, program.len().max(certificate.len()))?;
     fuel.reserve(&[N, program.len()])?;
     if program.len() != certificate.len() {
         return Err(ProofError::BadCertificate);
@@ -89,7 +116,9 @@ pub fn verify<const N: usize, const K: u16, M: Mode>(
             min = min.min(index + 1);
         }
     }
-    if wires[0].min != N || wires[N - 1].max != N {
+    let first = wires.first().ok_or(ProofError::InvalidWidth)?;
+    let last = wires.last().ok_or(ProofError::InvalidWidth)?;
+    if first.min != N || last.max != N {
         return Err(ProofError::MissingExtrema);
     }
     // Sorted input with a jump from 0 to K at the first probe's right wire
@@ -118,22 +147,34 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         self.max
     }
 
-    /// Oblivious programs reserve the entire charge before processing input.
+    /// Oblivious programs reserve the entire charge and visit a public prefix.
+    /// This fixes the guest trace without promising constant CPU timing.
     /// Adaptive programs charge the actual prefix and require public inputs.
-    pub fn run(&self, mut wires: [u16; N], fuel: &mut Fuel) -> Result<bool, OutOfFuel> {
+    pub fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<bool, RunError> {
         if M::FIXED {
             fuel.reserve(self.max)?;
         }
-        for &step in &self.program {
-            if !M::FIXED {
-                fuel.reserve(1)?;
+        let mut wires = reserved(N).map_err(|_| RunError::AllocationFailed)?;
+        wires.extend_from_slice(input);
+        let prefix = self
+            .program
+            .get(..self.max)
+            .ok_or(RunError::InvalidProgram)?;
+        let mut hit = false;
+        if M::FIXED {
+            for &step in prefix {
+                hit |= step.execute(&mut wires, K)?;
             }
-            match step {
-                Step::Compare(i, j) if wires[i] > wires[j] => wires.swap(i, j),
-                Step::Probe(i, j) if wires[i].abs_diff(wires[j]) >= K => return Ok(true),
-                _ => {}
+        } else {
+            for &step in prefix {
+                fuel.reserve(1)?;
+                if step.execute(&mut wires, K)? {
+                    return Ok(true);
+                }
             }
         }
-        Ok(wires[0].abs_diff(wires[N - 1]) >= K)
+        let first = wires.first().ok_or(RunError::InvalidProgram)?;
+        let last = wires.last().ok_or(RunError::InvalidProgram)?;
+        Ok(hit | (first.abs_diff(*last) >= K))
     }
 }

@@ -1,6 +1,16 @@
 //! Bounded proofs over variable-width programs. The host picks the width,
 //! observation and budget. A proposer supplies only data.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
+
 use std::marker::PhantomData;
 
 use crate::evolution::Cost;
@@ -10,6 +20,26 @@ use crate::tags::{
 use crate::{Fuel, OutOfFuel};
 
 pub mod spread;
+pub mod wire;
+
+pub const MAX_WIDTH: usize = 4096;
+pub const MAX_STEPS: usize = 16_384;
+pub const MAX_REWRITES: usize = 65_535;
+
+/// Execution failure is distinct from an invalid proposal. No guest can
+/// supply an allocator or access scratch storage.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunError {
+    Fuel(OutOfFuel),
+    AllocationFailed,
+    InvalidProgram,
+}
+
+impl From<OutOfFuel> for RunError {
+    fn from(value: OutOfFuel) -> Self {
+        Self::Fuel(value)
+    }
+}
 
 #[cfg(test)]
 mod differential;
@@ -22,6 +52,10 @@ pub enum ProofError {
     SizeOverflow,
     AllocationFailed,
     InvalidWidth,
+    TooLarge,
+    InvalidFrame,
+    WrongContract,
+    StaleRevision,
     InvalidWire,
     IncompleteReduction,
     NonCanonical,
@@ -45,7 +79,7 @@ impl VerifyFuel {
         self.0
     }
 
-    fn reserve(&mut self, charges: &[usize]) -> Result<(), ProofError> {
+    pub(crate) fn reserve(&mut self, charges: &[usize]) -> Result<(), ProofError> {
         let units = charges
             .iter()
             .copied()
@@ -57,7 +91,7 @@ impl VerifyFuel {
 }
 
 // Only allocate checker scratch space after the size and budget checks.
-fn reserved<T>(len: usize) -> Result<Vec<T>, ProofError> {
+pub(crate) fn reserved<T>(len: usize) -> Result<Vec<T>, ProofError> {
     let mut items = Vec::new();
     items
         .try_reserve_exact(len)
@@ -83,17 +117,25 @@ pub enum Rewrite {
 
 /// These are the only four sealed observations of a reduction.
 pub trait SelectionContract: Contract {
+    /// Stable wire identity. Never derive this from a type name or memory layout.
+    const OBSERVATION: u16;
     const COMMUTES: bool = false;
     const CANONICAL: bool = false;
 }
 impl SelectionContract for MinWeight {
+    const OBSERVATION: u16 = 1;
     const COMMUTES: bool = true;
 }
 impl SelectionContract for MinSheepCanonical {
+    const OBSERVATION: u16 = 2;
     const CANONICAL: bool = true;
 }
-impl SelectionContract for MinSheepIndependent {}
-impl SelectionContract for MinSheepAny {}
+impl SelectionContract for MinSheepIndependent {
+    const OBSERVATION: u16 = 3;
+}
+impl SelectionContract for MinSheepAny {
+    const OBSERVATION: u16 = 4;
+}
 
 #[derive(Debug)]
 pub struct Selection<C, const N: usize> {
@@ -106,14 +148,17 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
     /// First deployment or owner migration. Each live wire represents a
     /// disjoint set of leaves. One final wire proves complete coverage.
     pub fn verify(program: &[Merge], fuel: &mut VerifyFuel) -> Result<Self, ProofError> {
+        if !(1..=MAX_WIDTH).contains(&N) {
+            return Err(ProofError::InvalidWidth);
+        }
+        if program.len() > MAX_STEPS {
+            return Err(ProofError::TooLarge);
+        }
         fuel.reserve(&[N, program.len()])?;
         Self::validate(program)
     }
 
     fn validate(program: &[Merge]) -> Result<Self, ProofError> {
-        if N == 0 || N > usize::from(u16::MAX) + 1 {
-            return Err(ProofError::InvalidWidth);
-        }
         // Store (greatest tag rank, depth). The least rank is the live index.
         let mut live = reserved(N)?;
         live.extend((0..N).map(|rank| Some((rank, 0usize))));
@@ -127,10 +172,11 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
                 if C::CANONICAL && last_a >= b {
                     return Err(ProofError::NonCanonical);
                 }
-                live[a.max(b)] = None;
+                *live.get_mut(a.max(b)).ok_or(ProofError::InvalidWire)? = None;
                 roots -= 1;
             }
-            live[a.min(b)] = Some((last_a.max(last_b), 1 + da.max(db)));
+            *live.get_mut(a.min(b)).ok_or(ProofError::InvalidWire)? =
+                Some((last_a.max(last_b), 1 + da.max(db)));
         }
         if roots != 1 {
             return Err(ProofError::IncompleteReduction);
@@ -139,7 +185,12 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         checked.extend_from_slice(program);
         Ok(Self {
             program: checked,
-            depth: live[0].expect("wire zero survives every merge").1,
+            depth: live
+                .first()
+                .copied()
+                .flatten()
+                .ok_or(ProofError::IncompleteReduction)?
+                .1,
             contract: PhantomData,
         })
     }
@@ -151,14 +202,24 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         }
     }
 
-    pub fn run(&self, input: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, OutOfFuel> {
+    pub(crate) fn program(&self) -> &[Merge] {
+        &self.program
+    }
+
+    pub fn run(&self, input: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
         fuel.reserve(self.program.len())?;
-        let mut wires = input.by_tag().to_vec();
+        let mut wires = reserved(N).map_err(|_| RunError::AllocationFailed)?;
+        wires.extend_from_slice(input.by_tag());
         for &Merge(a, b) in &self.program {
-            let winner = if wires[a].kg <= wires[b].kg { a } else { b };
-            wires[a.min(b)] = wires[winner];
+            let left = *wires.get(a).ok_or(RunError::InvalidProgram)?;
+            let right = *wires.get(b).ok_or(RunError::InvalidProgram)?;
+            // Read both records and write the same wire for either outcome.
+            let mask = 0u16.wrapping_sub(u16::from(left.kg <= right.kg));
+            let out = wires.get_mut(a.min(b)).ok_or(RunError::InvalidProgram)?;
+            out.kg = left.kg.min(right.kg);
+            out.tag.0 = (left.tag.0 & mask) | (right.tag.0 & !mask);
         }
-        Ok(C::observe(wires[0]))
+        Ok(C::observe(*wires.first().ok_or(RunError::InvalidProgram)?))
     }
 
     /// Replay against this exact incumbent. Certificate steps cannot choose
@@ -169,6 +230,9 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         proof: &[Rewrite],
         fuel: &mut VerifyFuel,
     ) -> Result<Self, ProofError> {
+        if candidate.len() > MAX_STEPS || proof.len() > MAX_REWRITES {
+            return Err(ProofError::TooLarge);
+        }
         fuel.reserve(&[N, self.program.len(), candidate.len(), proof.len()])?;
         let mut slots = reserved(self.program.len())?;
         slots.extend(self.program.iter().copied().map(Some));

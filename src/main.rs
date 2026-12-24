@@ -68,7 +68,8 @@ fn propose(plan: &Plan) {
 
 fn weigh_in(endpoints: &Verified<Extrema4>) {
     println!("\nPrivate weigh-in, four comparisons per batch");
-    let sample = WeighIn::new([42, 65, 48, 57], Disclosure::ReviewFlag);
+    let mut board = Noticeboard::default();
+    let sample = WeighIn::new([42, 65, 48, 57], board.disclosure());
     let mut fuel = Fuel::new(4);
     if let Err(e) = sample.assess(&baseline().into(), &mut fuel) {
         println!(
@@ -82,7 +83,6 @@ fn weigh_in(endpoints: &Verified<Extrema4>) {
     };
     println!("  Selected plan ran. {} fuel left.", fuel.remaining());
 
-    let mut board = Noticeboard::default();
     let private = WeighIn::new([54, 52, 63, 51], Disclosure::Private);
     let sealed = private.assess(endpoints, &mut Fuel::new(4)).unwrap();
     println!(
