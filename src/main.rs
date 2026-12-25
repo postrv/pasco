@@ -22,8 +22,8 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
                     [--batch -] [--ledger FILE] [--logbook FILE]
                     [--sandbox MODULE.wasm | --proposer builtin|COMMAND [ARGS...]]
-       pasco emit FILE.pasco [--logbook FILE] --wasm FILE
-       pasco bench FILE.pasco --logbook FILE [--iterations N] [--wasm]
+       pasco emit FILE.pasco [--logbook FILE] --wasm FILE [--scalar]
+       pasco bench FILE.pasco --logbook FILE [--iterations N] [--wasm [--scalar]]
        pasco verify FILE.pasco --logbook FILE
        pasco rollback FILE.pasco --logbook FILE
        pasco proposer | selection-proposer";

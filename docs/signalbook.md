@@ -88,9 +88,13 @@ A quota never overrides a disclosure limit.
 
 Use `Sorted` and `TopK` directly in an `emit` list. Each position becomes
 an ordinary output slot. The graph still has limits of 64 nodes and 64
-slots. A single rank query works up to width 4,096. Each bit decision
-uses a full pass, so ties and large weights have the same charge. Sharing
-identical queries can save work while preserving order and multiplicity.
+slots. A single rank query works up to width 4,096. The charge models
+sixteen full passes with one bit decision each. The Rust and Wasm backends
+can share a fixed sorting network across several ranks, or compute an
+endpoint rank in a single pass. The [kernel guide](kernels.md) gives the
+selection rules. These execution choices preserve the public fuel charge.
+A verified graph rewrite that shares identical nodes can also reduce the
+charge while preserving output order and multiplicity.
 
 In the disclosure lattice, `Sorted` is the new top. The existing extrema
 lattice is intact below it. Each rank, each count threshold and the
@@ -133,7 +137,7 @@ cargo run -- run examples/flock.pasco --logbook flock.logbook --batch 9:41 2:41 
 The built-in proposer registers a [checked lemma](../src/proof/replay.rs)
 for reassociating the left fold, then applies its local ID. The example
 chooses tag 2. Depth falls from 15 to 4. Both schedules use 15 merges and
-charge another 16 units to copy the input. Registration consumes verification
+charge another 16 units for input handling. Registration consumes verification
 fuel and a ledger record. Rollback restores the anchor schedule and keeps
 the verified lemma table for reuse. `frontend::compile_program` selects
 a graph or a flock. Rust callers use `selection::FlockSession` to check

@@ -30,7 +30,7 @@ Changing what the contract promises remains the owner’s decision.
 | [Farm](examples/farm.pasco) | One [sandboxed proposal](docs/sandbox.md) cuts fuel from 46 to 38 and depth from 17 to 5. The yard still learns just one bit. |
 | [Harvest](examples/harvest.pasco) | The owner sees sorted weights, a count and a bounded sum. Two named theories define the yard’s review flag. |
 | [Lightest](examples/flock.pasco) | A reusable proof cuts depth from 15 to 4 while keeping the same winning ear tag, even in a tie. |
-| [Benchmark](docs/kernels.md) | On an M1 Max, the original Wasm scan processed 30 million batches per second. The lower-fuel graph managed 25 million. |
+| [Benchmark](docs/kernels.md) | On an M1 Max the evolved farm processed 53 million batches per second in Wasm. The same graph ran 5.9× faster in Rust than on the first release. |
 | [Check the verifier](docs/verification.md) | Four generated test suites and five bounded Kani proofs exercise the checker. The Rust host and Wasm emitter use no third-party crates. |
 
 ## Signalbook, a standard theory for a flock of sheep
@@ -208,7 +208,7 @@ that change on the running tagged service.
 
 The example also checks two ways to decide whether 16 readings span at
 least 100 kg. A fixed program always spends 22 steps. A public early exit
-takes 1 to 23. Execution also pays one unit per input wire for scratch,
+takes 1 to 23. Execution also pays one unit per input wire,
 so the two fuel budgets are 38 and 17 to 39. The [symbolic checker](src/proof/spread.rs) verifies them in
 38 and 39 units, respectively. The farm still discloses only its original
 10 kg flag and requires fixed work.
@@ -514,7 +514,14 @@ cargo run --release -- evolve examples/farm.pasco --logbook farm.logbook
 cargo run --release -- bench examples/farm.pasco --logbook farm.logbook
 cargo run --release -- emit examples/farm.pasco --logbook farm.logbook --wasm farm.wasm
 cargo run --release -- bench examples/farm.pasco --logbook farm.logbook --wasm
+cargo run --release -- evolve examples/flock.pasco --logbook flock.logbook
+cargo run --release -- bench examples/flock.pasco --logbook flock.logbook
 ```
+
+The default Wasm backend uses SIMD for widths of eight or more.
+Add `--scalar` to either Wasm command to target an older engine.
+Tagged flocks run in Rust. See [before and after timings](docs/kernels.md#release-comparison)
+for the farm, harvest and flock examples.
 
 ## Run a search from outside the host
 

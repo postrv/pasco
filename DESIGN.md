@@ -499,11 +499,11 @@ no authentication or trusted freshness counter.
 
 ### Bounded execution
 
-Proof interpreters borrow inputs and use fallible, width-bounded heap
-scratch. The execution price for variable-width programs is N plus
-the number of guest instructions. The N-unit charge covers one bounded
-copy and cleanup of the wires, even when there are zero guest steps.
-Fixed schedules reserve the whole amount before allocation. Adaptive
+Proof interpreters borrow inputs. The execution price for variable-width
+programs is N plus the number of guest instructions. The N-unit charge
+covers input handling, including a bounded copy and cleanup when the
+interpreter needs mutable wires. Read-only reductions pay the same input
+charge. Fixed schedules reserve the whole amount before reading inputs. Adaptive
 schedules reserve N first and pay for each executed step. Use
 `execution_fuel()` on a selection or service and `min_fuel()` and
 `max_fuel()` on certified spread. The work and depth objectives still
@@ -513,8 +513,9 @@ and keep their original step budgets.
 The production library and CLI deny Clippy diagnostics for potentially
 panicking indexing, unwrap, expect and explicit panic. The four-wire
 parser and interpreter share a six-variant gate type. These checks
-alone cannot prove absence of every runtime failure. The two fixed-work spread interpreters write
-both comparison outputs and accumulate probe results with bitwise OR.
+alone cannot prove absence of every runtime failure. The general fixed-work
+spread interpreters write both comparison outputs and accumulate probe
+results with bitwise OR.
 The certified interpreter visits a public prefix fixed at verification
 time, including for K = 0. Only adaptive execution can stop based on
 the readings, which the host must first classify as public.
@@ -644,8 +645,8 @@ Two memory tradeoffs from the earlier hardening pass are revisited in
   scratch once and lends RAII guards (`run_in` / `select_in` /
   `review_certified_in` / `execute_in`) that clear active wire slices on
   drop without touching the global allocator. An undersized arena fails
-  before spending execution fuel. Execution still charges `N` fuel units
-  for copying and clearing `N` wires.
+  before spending execution fuel. Read-only reductions keep this check and
+  the same `N` input charge.
 - **SHA-256 revision chains and compact hot ledgers**: A dependency-free,
   `#![forbid(unsafe_code)]` FIPS 180-4 SHA-256 implementation commits every
   revision (`NLR3`) to `prev_digest` and `frame_digest = sha256(frame)`,
@@ -730,6 +731,32 @@ with the same public history can have identical heads. The host checks
 authority locally and scopes output handles to a service and epoch. The
 CLI can export the compact chain for audit. The [Logbook](docs/logbook.md) keeps the accepted proofs for replay
 under fresh host bindings.
+
+## Optimizing the execution of checked plans
+
+The Logbook records the admitted plan, its logical cost and the evidence
+for each change. The backends may specialize that plan using public
+structure. No execution path chooses a specialization from a private
+reading. The [timings](docs/kernels.md#release-comparison) measure the
+backends separately from graph admission.
+
+- A graph with exactly one extrema producer derives every output from the
+  same pair. In Rust, each checked observation determines its value directly,
+  including the polarity of flags and the components of pairs. Any second
+  compute node disables this path, even if no output reads it.
+- The [tournament](src/proof/spread/tournament.rs) recognizer compares
+  the full checked schedule with the public generator. Each complete block
+  hands only its minimum and maximum to the next level. In a singleton
+  tail the high comparison consumes the preceding low comparison’s other
+  result. Adaptive and probe schedules retain the step interpreter.
+- The [tagged selector](src/proof.rs) recognizes a left fold and a balanced
+  tree of adjacent, ascending tag intervals. For each such merge the left
+  tag is always smaller, so minimizing the unsigned pair (weight, tag)
+  preserves left bias on ties. Other trees use explicit wire priorities.
+- [Rank kernels](src/graph/rank.rs) can share one odd-even sorting network.
+  Every comparator puts the smaller weight on the lower wire, so padding
+  the high end with maximum weights leaves every requested rank unchanged.
+  Adaptive graphs still charge and execute one node at a time.
 
 ## Trust boundary and open decisions
 
