@@ -22,6 +22,7 @@ struct Options<'a> {
     batch: bool,
     logbook: Option<&'a Path>,
     ledger: Option<&'a Path>,
+    sandbox: Option<&'a Path>,
     command: &'a [String],
 }
 
@@ -34,6 +35,7 @@ impl<'a> Options<'a> {
             batch: false,
             ledger: None,
             logbook: None,
+            sandbox: None,
             command: &[],
         };
         let mut seen = std::collections::BTreeSet::new();
@@ -72,7 +74,13 @@ impl<'a> Options<'a> {
                 }
                 "--logbook" => opts.logbook = Some(Path::new(value)),
                 "--ledger" => opts.ledger = Some(Path::new(value)),
+                "--sandbox" => opts.sandbox = Some(Path::new(value)),
                 "--proposer" => {
+                    if opts.sandbox.is_some() || tail.iter().any(|s| s == "--sandbox") {
+                        return Err(
+                            "Choose either --sandbox MODULE.wasm or --proposer COMMAND.".into()
+                        );
+                    }
                     if value == "builtin" && !rest.is_empty() {
                         return Err("The built-in proposer takes no arguments.".into());
                     }
@@ -95,6 +103,20 @@ impl<'a> Options<'a> {
     }
 
     fn spawn(&self, max_reply: usize, tagged: bool) -> Result<Transport, String> {
+        if let Some(module) = self.sandbox {
+            // Use a host-controlled interpreter and the runner sealed into
+            // the binary. A guest path is always data, never a command.
+            let python =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("target/sandbox-env/bin/python3");
+            if !python.is_file() {
+                return Err("Missing Wasmtime environment. See docs/sandbox.md for setup.".into());
+            }
+            let mut cmd = Command::new(python);
+            cmd.env_clear()
+                .args(["-I", "-B", "-c", include_str!("../../tools/sandbox.py")])
+                .arg(module);
+            return Transport::spawn(&mut cmd, self.timeout, max_reply);
+        }
         let mut command = match self.command {
             [program, args @ ..] if program != "builtin" => {
                 let mut cmd = Command::new(program);
@@ -234,6 +256,9 @@ fn negotiate(
 pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
     let source = load(path)?;
     let opts = Options::parse(args, source.policy().max_attempts)?;
+    if opts.sandbox.is_some() && matches!(source, Program::Flock(_)) {
+        return Err("Sandbox modules use the PGQ1 weight graph protocol.".into());
+    }
     // A graph-only session uses a fresh inert batch and never executes or
     // releases anything. The revision digest is independent of its values.
     let mut storage = opts

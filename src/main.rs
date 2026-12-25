@@ -20,7 +20,8 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco check FILE.pasco
        pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
-                    [--batch -] [--ledger FILE] [--logbook FILE] [--proposer builtin|COMMAND [ARGS...]]
+                    [--batch -] [--ledger FILE] [--logbook FILE]
+                    [--sandbox MODULE.wasm | --proposer builtin|COMMAND [ARGS...]]
        pasco emit FILE.pasco [--logbook FILE] --wasm FILE
        pasco bench FILE.pasco --logbook FILE [--iterations N] [--wasm]
        pasco verify FILE.pasco --logbook FILE

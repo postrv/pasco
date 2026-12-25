@@ -73,7 +73,8 @@ The host accepts two upgrades, taking the graph from **46 fuel and depth
 units. Put `--batch -` before `--proposer` to run the final graph on
 standard input, or `--ledger FILE` to save the three linked revision records.
 The [proposer protocol](docs/proposer.md) also works with an external
-executable. Run only programs you trust with your account’s privileges.
+executable. Native programs run with your account’s privileges.
+Use the [Wasmtime sandbox](docs/sandbox.md) for untrusted graph proposers.
 
 To keep an implementation across invocations, use a [Logbook](docs/logbook.md).
 Each command rechecks the accepted proofs from the source contract.
@@ -471,12 +472,10 @@ The restricted instruction set is what confines proposals.
    Record assumptions and distinguish proofs from sampled tests. Pin the
    theory version, program, checker and cost model for replay. Benchmark
    eligible replacements on the target and retain a rollback path.
-4. **Enforce effects at the boundary.** A more expressive guest could run in
-   [Wasmtime](https://docs.wasmtime.dev/security.html) with explicit imports,
-   [fuel](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#method.consume_fuel)
-   and [memory limits](https://docs.wasmtime.dev/api/wasmtime/trait.ResourceLimiter.html).
-   Budget host work and the agent's own compute separately. Give real writes
-   a durable operation identity, a quota and a retry policy.
+4. **Enforce effects at the boundary.** The [Wasmtime guest](docs/sandbox.md)
+   receives a public graph and has separate fuel and memory limits.
+   Real external writes would also need a durable operation identity,
+   a quota and a retry policy.
 
 The [design notes](DESIGN.md) record what the current experiments establish
 and which assumptions a future optimizer must preserve.
@@ -493,13 +492,33 @@ and which assumptions a future optimizer must preserve.
 
 ## Measure the implementation
 
-With a saved farm Logbook, compare the anchor and active graph on the
-same synthetic input. The [kernel guide](docs/kernels.md) explains the
+Compare the anchor and active graph on the same synthetic input. The first
+command creates a Logbook or upgrades the graph again after the rollback
+above. Use a fresh output path for the Wasm file.
+The [kernel guide](docs/kernels.md) explains the
 timed operations, the owner-only Wasm interface and the optional Node.js
 measurement. Fuel and depth predict different things from elapsed time.
 
 ```sh
+cargo run --release -- evolve examples/farm.pasco --logbook farm.logbook
 cargo run --release -- bench examples/farm.pasco --logbook farm.logbook
 cargo run --release -- emit examples/farm.pasco --logbook farm.logbook --wasm farm.wasm
 cargo run --release -- bench examples/farm.pasco --logbook farm.logbook --wasm
 ```
+
+## Run a search from outside the host
+
+The [search proposer](docs/agents.md) explores combinations of rewrites
+before choosing a complete candidate. Starting at the farm anchor it can
+reach 38 fuel and depth 5 in one submission for 307 verification units.
+The built-in strategy takes two submissions costing 398 units in total.
+
+```sh
+cargo build --release --example search_proposer --bin pasco
+target/release/pasco evolve examples/farm.pasco --proposer target/release/examples/search_proposer
+```
+
+The same search runs as an [import-free Wasm guest](docs/sandbox.md).
+A separate [model adapter](docs/agents.md#let-a-model-choose-a-plan) lets a
+configured model choose among proposed proofs. See [checking the verifier](docs/verification.md)
+for reproducible generated tests, independent oracles and bounded Kani checks.

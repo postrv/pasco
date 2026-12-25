@@ -492,9 +492,10 @@ including across subsequent lemma registrations. The 128-entry cap
 also remains in force. The ledger byte cap measures serialized records.
 Decoded schedules, lemma tables and scratch have separate count bounds.
 
-These bytes support exact comparison within this in-memory experiment.
-The design supplies no authentication, durable storage, cross-service
-replay protection or recovery after process loss.
+These bytes support exact comparison within the in-memory service.
+For recovery across processes, the CLI stores accepted proofs in a
+[Logbook](docs/logbook.md) and reconstructs the service. It supplies
+no authentication or trusted freshness counter.
 
 ### Bounded execution
 
@@ -676,7 +677,9 @@ root `GraphGrant`:
 | Information disclosure | **Bounded join-semilattice** (`⊔`) | For each trust domain (collusion group) `d`, $\bigsqcup_{e \to d} \text{InfoClass}(e) \sqsubseteq \text{grant.max\_disclosure}(d)$. |
 | Execution cost channel | **Mode join** (`⊔`) | `Oblivious ⊑ Adaptive`. An oblivious grant rejects any adaptive node anywhere in the DAG and reserves total graph fuel up front. |
 
-The disclosure semilattice `InfoClass` orders `Nothing < DiffAtom(a) < Difference < Extrema`,
+The [Signalbook extensions](docs/signalbook.md#more-observations) add
+`Sorted` above the extrema subtree and separate atoms for bounded aggregates
+and order statistics. Within the extrema subtree, `InfoClass` orders `Nothing < DiffAtom(a) < Difference < Extrema`,
 with `MinWeight` and `MaxWeight` incomparable to `Difference` and joining
 with each other (or with any difference observation) to `Extrema`.
 Complementary flags (`SpreadFlag(k)` and `WithinRange(k)`) share the same
@@ -742,7 +745,9 @@ under fresh host bindings.
   guarantee equal resource cost, admission under a particular budget or
   permission to publish. The tagged service has no noticeboard access.
 - Guest programs have no publication instructions. Owner keys and migration
-  permits are local Rust capabilities. External proposers run with the local
+  permits are local Rust capabilities. Native proposers run with the local
   account’s privileges. The protocol limits messages and waiting time.
-  OS isolation, remote authentication and distributed updates remain outside
-  the model.
+  The optional [Wasmtime runner](docs/sandbox.md) gives an import-free
+  guest a bounded public buffer, execution fuel and memory. The runner
+  and engine are trusted. Remote authentication, process-wide resource
+  limits and distributed updates remain outside the model.

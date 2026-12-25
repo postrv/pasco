@@ -693,3 +693,45 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // Symbolic header ceilings and a two-node body, prior to allocation.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn pgr1_projection_preflight() {
+        let magic: [u8; 4] = kani::any();
+        let width: u16 = kani::any();
+        let [nodes, slots, budget, cap] = kani::any::<[u8; 4]>();
+        let mut frame = [0u8; 52];
+        frame[..4].copy_from_slice(&magic);
+        frame[4..6].copy_from_slice(&width.to_le_bytes());
+        frame[46] = nodes;
+        frame[47] = slots;
+        let mut bytes = frame.as_slice();
+        let mut fuel = VerifyFuel::new(usize::from(budget));
+        let header = Header::read(&mut bytes, usize::from(cap), &mut fuel);
+        let funded = cap >= 52 && budget >= 53;
+        let spent = if funded { 53 } else { usize::from(budget != 0) };
+        let valid = u32::from_le_bytes(magic) == u32::from_le_bytes(*b"PGR1")
+            && width > 0
+            && width <= 4096
+            && nodes <= 64
+            && slots <= 64;
+        assert!(header.is_ok() == (funded && valid));
+        assert!(fuel.remaining() + spent == usize::from(budget));
+        kani::cover!(header.is_ok() && width == 4096, "maximum supported width");
+
+        // Only operand-free projection opcodes fit one byte. Observation
+        // compatibility is checked separately after syntax admission.
+        let [parent, op, output] = kani::any::<[u8; 3]>();
+        let body = [0, 1, parent, op, output];
+        let parsed = parse_body(4, &body, 2, 1, None);
+        let valid = parent == 0 && matches!(op, 0..=3 | 6 | 9 | 10) && output < 2;
+        assert!(parsed.is_ok() == valid);
+        kani::cover!(parsed.is_ok() && output == 1, "projection selected");
+        kani::cover!(parsed.is_err() && parent != 0, "forward reference declined");
+    }
+}

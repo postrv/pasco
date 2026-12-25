@@ -7,3 +7,4 @@ description = "An executable experiment in contracts, synthesis and bounded effe
 
 [lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

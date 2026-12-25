@@ -15,7 +15,9 @@ target/release/pasco evolve examples/farm.pasco --proposer target/release/pasco 
 Both commands start the [deterministic proposer](../src/graph/proposer.rs)
 as a child. The second shows how to supply an executable and arguments.
 Put host options **before** `--proposer`. Everything following the executable
-is passed to that program verbatim. Pasco does no shell evaluation.
+is passed to that program verbatim except the reserved `--sandbox` flag.
+Use [`--sandbox MODULE.wasm`](sandbox.md) on its own for a guest without
+host imports. Pasco does no shell evaluation.
 
 With no batch, the host binds an inert placeholder and checks revisions
 without executing the graph or releasing a result. To run the final graph
@@ -108,7 +110,7 @@ graphs, and the next invocation does not resume from it.
 
 The host clears the child’s environment and uses dedicated pipes. The
 request contains no source path, sample weights, private result, owner key,
-board identity or detailed rejection log. A subprocess still runs with the
+board identity or detailed rejection log. A native proposer still runs with the
 local account’s operating-system privileges. Only run executables you trust
 on that account or supply your own isolated launcher. The host limits
 protocol traffic and verification work. It does not impose a system-wide

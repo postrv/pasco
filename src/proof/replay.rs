@@ -238,3 +238,73 @@ pub(super) fn check<C: SelectionContract>(
     }
     Ok(())
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+    use crate::tags::MinSheepIndependent;
+
+    // An independent local semantics, including the complete set of live
+    // wires. Each source index is a distinct tag, even when weights tie.
+    type Wires = [Option<(u16, u8)>; 4];
+
+    fn reduce(mut wires: Wires, steps: [Option<Merge>; 2]) -> Option<Wires> {
+        for op in steps {
+            let Some(Merge(a, b)) = op else { continue };
+            let left = wires[a]?;
+            let right = wires[b]?;
+            wires[a.max(b)] = None;
+            wires[a.min(b)] = Some(if left.0 <= right.0 { left } else { right });
+        }
+        Some(wires)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn replay_preserves_tagged_wires() {
+        use Rewrite::*;
+        let [a, b, c, d] = kani::any::<[u16; 4]>();
+        let input = [Some((a, 0)), Some((b, 1)), Some((c, 2)), Some((d, 3))];
+        let wire = || usize::from(kani::any::<u8>() & 3);
+        let first = Some(Merge(wire(), wire()));
+        let second = Some(Merge(wire(), wire()));
+        let Some(before) = reduce(input, [first, second]) else {
+            // The incumbent has already passed the live-wire check.
+            return;
+        };
+        let mut slots = Slots(vec![
+            Slot {
+                merge: first,
+                prev: None,
+                next: Some(1),
+            },
+            Slot {
+                merge: second,
+                prev: Some(0),
+                next: None,
+            },
+        ]);
+        let rule = match kani::any::<u8>() {
+            0 => AssocRight(0),
+            1 => AssocLeft(0),
+            2 => CommuteDisjoint(0),
+            3 => Idempotent(0),
+            4 => Idempotent(1),
+            _ => Commute(0),
+        };
+        let result = slots.primitive::<MinSheepIndependent>(rule);
+        if matches!(rule, Commute(_)) {
+            assert!(matches!(result, Err(ProofError::ForbiddenCommute)));
+        } else if result.is_ok() {
+            kani::cover!(
+                matches!(rule, AssocRight(_)) && a == b && b == c && c == d,
+                "rotation on ties"
+            );
+            kani::cover!(matches!(rule, AssocLeft(_)), "reverse rotation");
+            kani::cover!(matches!(rule, CommuteDisjoint(_)), "independent merges");
+            kani::cover!(matches!(rule, Idempotent(_)), "deleted merge");
+            let after = reduce(input, [slots.0[0].merge, slots.0[1].merge]);
+            assert!(after == Some(before));
+        }
+    }
+}

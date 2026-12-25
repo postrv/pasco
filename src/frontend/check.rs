@@ -31,6 +31,31 @@ struct Recipient<'a> {
     posts: usize,
 }
 
+// Keep the policy decision independent of source-span formatting. The
+// checker must still diagnose disclosure and exhaustion simultaneously.
+struct Emission {
+    combined: InfoClass,
+    permitted: bool,
+    over_quota: bool,
+}
+
+fn classify(
+    previous: InfoClass,
+    obs: Observation,
+    ceiling: Observation,
+    role: Role,
+    posts: usize,
+    quota: usize,
+) -> Emission {
+    let combined = previous.join(InfoClass::of(obs));
+    let yard = role == Role::Yard;
+    Emission {
+        combined,
+        permitted: combined.is_within(InfoClass::of(ceiling)) && (!yard || obs == REVIEW),
+        over_quota: yard && posts >= quota.min(1),
+    }
+}
+
 impl Recipient<'_> {
     fn domain(self) -> Domain {
         Domain {
@@ -47,13 +72,24 @@ impl Recipient<'_> {
         let role = &declaration.name.value;
         let obs = output.observation;
         let ceiling = declaration.observe.value;
-        let combined = self.disclosed.join(InfoClass::of(obs));
+        let Emission {
+            combined,
+            permitted,
+            over_quota,
+        } = classify(
+            self.disclosed,
+            obs,
+            ceiling,
+            output.role,
+            self.posts,
+            declaration.quota.value,
+        );
         let yard = output.role == Role::Yard;
         let message = if yard && obs == Observation::WithinRange(THRESHOLD) {
             Some(format!(
                 "{obs:?} has the opposite polarity to the approved yard review {REVIEW:?}"
             ))
-        } else if !combined.is_within(InfoClass::of(ceiling)) || (yard && obs != REVIEW) {
+        } else if !permitted {
             let disclosure = match self.first {
                 Some(first) if self.disclosed == InfoClass::of(first.observation) => {
                     format!("{:?} and {obs:?} join to {combined:?}", first.observation)
@@ -82,7 +118,7 @@ impl Recipient<'_> {
         if yard {
             self.posts += 1;
             let quota = declaration.quota.value.min(1);
-            if self.posts > quota {
+            if over_quota {
                 let unit = if self.posts == 1 { "post" } else { "posts" };
                 let message = format!(
                     "yard outputs require {} {unit}, exceeding the quota of {quota}",
@@ -429,6 +465,43 @@ pub(super) fn check(source: Source) -> Result<CompiledService, Vec<Diagnostic>> 
         outputs: graph.outputs,
         cost: graph.cost,
     })
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn frontend_yard_policy() {
+    // For all thresholds, polarities and declared quotas, even if a
+    // malformed grant bypassed the earlier quota check.
+    let k: u16 = kani::any();
+    let l: u16 = kani::any();
+    let positive: bool = kani::any();
+    let quota: usize = kani::any();
+    let observation = if positive {
+        Observation::SpreadFlag(k)
+    } else {
+        Observation::WithinRange(k)
+    };
+    let first = classify(
+        InfoClass::Nothing,
+        observation,
+        REVIEW,
+        Role::Yard,
+        0,
+        quota,
+    );
+    assert!(first.permitted == (positive && k == 10));
+    assert!(first.over_quota == (quota == 0));
+    let second = classify(
+        first.combined,
+        Observation::SpreadFlag(l),
+        REVIEW,
+        Role::Yard,
+        1,
+        quota,
+    );
+    assert!(second.over_quota);
+    assert!((second.combined == InfoClass::Difference) == (k != l));
+    assert!(second.permitted == (k == 10 && l == 10));
 }
 
 #[cfg(test)]

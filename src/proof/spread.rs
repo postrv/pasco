@@ -529,6 +529,67 @@ impl<const N: usize> Dynamic<N> {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::Step::{Compare, Probe};
+    use super::*;
+
+    fn step() -> Step {
+        match kani::any::<u8>() {
+            0 => Compare(0, 1),
+            1 => Compare(0, 2),
+            2 => Compare(1, 2),
+            3 => Probe(0, 1),
+            4 => Probe(0, 2),
+            _ => Probe(1, 2),
+        }
+    }
+
+    // With values 0, 1, 2 and threshold 2, only the two extrema can
+    // trigger a probe. The permutations realize all six ordered pairs
+    // of distinct initial minimum and maximum positions.
+    fn detects(mut wires: [u16; 3], program: &[Step]) -> bool {
+        for &op in program {
+            match op {
+                Compare(i, j) => {
+                    if wires[i] > wires[j] {
+                        wires.swap(i, j);
+                    }
+                }
+                Probe(i, j) if wires[i].abs_diff(wires[j]) == 2 => return true,
+                Probe(..) => (),
+            }
+        }
+        wires[0].abs_diff(wires[2]) == 2
+    }
+
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn pair_coverage_matches_three_wire_permutations() {
+        let steps = [step(), step(), step()];
+        let len = usize::from(kani::any::<u8>() & 3);
+        let program = &steps[..len];
+        let mut fuel = VerifyFuel::new(3 * (6 + len + 1));
+        let checked = cover_pairs(3, program, &mut fuel);
+        assert!(fuel.remaining() == 0);
+        assert!(matches!(checked, Ok(()) | Err(ProofError::MissingExtrema)));
+        let permutations = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let covered = permutations
+            .into_iter()
+            .all(|wires| detects(wires, program));
+        kani::cover!(covered, "every ordered pair covered");
+        kani::cover!(!covered && len == 3, "incomplete three-step program");
+        assert!(checked.is_ok() == covered);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
