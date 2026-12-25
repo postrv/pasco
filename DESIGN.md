@@ -474,10 +474,11 @@ Transport size, rate limiting and scheduling remain host responsibilities.
 
 The [proof service](src/evolution/certified.rs) records each deployment,
 new lemma, automatic upgrade, committed migration and rollback. Record identity is
-the exact canonical byte sequence. `NLR2`, action and cost objective
+the exact canonical byte sequence. `NLR3`, action and cost objective
 precede eight 64-bit fields (parent revision, epoch, anchor revision,
-work limit, proof byte cap, ledger byte cap, work, depth) and the
-canonical frame. Indexes refer to previous
+work limit, proof byte cap, ledger byte cap, work, depth), two 32-byte
+SHA-256 digests (`prev_digest`, `frame_digest`) and, in full-frame mode,
+the canonical frame. Indexes refer to previous
 records in the same immutable prefix. The initial revision is 1. A
 migration starts a new epoch. Owner rollback restores only the current
 epoch's verified anchor and appends a fresh revision, so an earlier

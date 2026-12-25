@@ -42,7 +42,8 @@ line comments starting with `//` or `#`. Clauses follow the example’s order.
    private inputs. Declare the `owner` domain with quota zero. An optional
    `yard` requires exactly `SpreadFlag(10)` and at most one post.
    A ceiling may be `Extrema`, `MinWeight`, `MaxWeight`, `Difference`,
-   `SpreadFlag(k)` or `WithinRange(k)`. The checker joins all observations
+   `SpreadFlag(k)`, `WithinRange(k)`, `Sorted`, `SumClamped`,
+   `OrderStatistic(k)` or `CountAtLeast(k)`. The checker joins all observations
    for each domain. Adding a second, distinct yard flag exceeds both the
    disclosure ceiling and the quota.
 2. **graph** defines names once in dependency order. Mentioning a name
