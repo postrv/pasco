@@ -7,7 +7,7 @@ use crate::evolution::Cost;
 use crate::memory::{Arena, Scratch};
 use crate::tags::{
     Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, RuntimeFlock,
-    Sheep,
+    Sheep, Tag,
 };
 use crate::{Fuel, OutOfFuel};
 
@@ -145,11 +145,63 @@ impl SelectionContract for MinSheepAny {
     const OBSERVATION: u16 = 4;
 }
 
+// The verifier recognizes two exact trees. Their left subtree always has
+// smaller tags than their right subtree, so the unsigned minimum of the
+// packed (weight, tag) keys implements each left-biased merge. Other trees
+// can have an entirely different tie order, even under the same contract.
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    Fold,
+    Balanced,
+    Other,
+}
+
+fn key(sheep: &Sheep) -> u32 {
+    u32::from(sheep.kg) << 16 | u32::from(sheep.tag.0)
+}
+
+// Split where the verified tree splits, rounding the left width up. Keep
+// the bottom levels in registers. Recursion is bounded by log2(MAX_WIDTH).
+fn balanced_min(wires: &[Sheep]) -> Option<u32> {
+    let pair = |a: &Sheep, b: &Sheep| key(a).min(key(b));
+    let four = |a: &Sheep, b: &Sheep, c: &Sheep, d: &Sheep| pair(a, b).min(pair(c, d));
+    let eight = |[a, b, c, d, e, f, g, h]: &[Sheep; 8]| four(a, b, c, d).min(four(e, f, g, h));
+    if let ([left, right], []) = wires.as_chunks::<8>() {
+        return Some(eight(left).min(eight(right)));
+    }
+    Some(match wires {
+        [] => return None,
+        [a] => key(a),
+        [a, b] => pair(a, b),
+        [a, b, c] => pair(a, b).min(key(c)),
+        [a, b, c, d] => four(a, b, c, d),
+        [a, b, c, d, e, f, g, h] => four(a, b, c, d).min(four(e, f, g, h)),
+        _ => {
+            let (left, right) = wires.split_at(wires.len().div_ceil(2));
+            balanced_min(left)?.min(balanced_min(right)?)
+        }
+    })
+}
+
+fn interpret(program: &[Merge], wires: &mut [Sheep]) -> Result<Sheep, RunError> {
+    for &Merge(a, b) in program {
+        let left = *wires.get(a).ok_or(RunError::InvalidProgram)?;
+        let right = *wires.get(b).ok_or(RunError::InvalidProgram)?;
+        // Both reads and the destination are independent of the winner.
+        let mask = left_mask(left.kg, right.kg);
+        let out = wires.get_mut(a.min(b)).ok_or(RunError::InvalidProgram)?;
+        out.kg = left.kg.min(right.kg);
+        out.tag.0 = (left.tag.0 & mask) | (right.tag.0 & !mask);
+    }
+    wires.first().copied().ok_or(RunError::InvalidProgram)
+}
+
 #[derive(Debug)]
 pub struct Selection<C, const N: usize> {
     width: usize,
     program: Vec<Merge>,
     depth: usize,
+    shape: Shape,
     contract: PhantomData<C>,
 }
 
@@ -180,12 +232,21 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         let mut live = reserved(width)?;
         live.extend((0..width).map(|rank| Some((rank, 0usize))));
         let mut roots = width;
+        // Every complete reduction has width - 1 distinct merges. Any extra
+        // instructions are self-merges and keep the full interpreter path.
+        let mut fold = program.len() + 1 == width;
+        let mut balanced = fold;
         for &Merge(a, b) in program {
             let (Some(&Some((last_a, da))), Some(&Some((last_b, db)))) = (live.get(a), live.get(b))
             else {
                 return Err(ProofError::InvalidWire);
             };
             if a != b {
+                // Inductively the operands are adjacent rank intervals. The
+                // fold appends one leaf. The tree joins at the upper midpoint.
+                let adjacent = last_a + 1 == b;
+                fold &= adjacent && a == 0 && last_b == b;
+                balanced &= adjacent && b == (a + last_b + 1).div_ceil(2);
                 if C::CANONICAL && last_a >= b {
                     return Err(ProofError::NonCanonical);
                 }
@@ -203,6 +264,13 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         Ok(Self {
             width,
             program: checked,
+            shape: if fold {
+                Shape::Fold
+            } else if balanced {
+                Shape::Balanced
+            } else {
+                Shape::Other
+            },
             depth: live
                 .first()
                 .copied()
@@ -220,7 +288,7 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         }
     }
 
-    /// One unit per copied record plus one per merge. Both terms are capped
+    /// One unit per input record plus one per merge. Both terms are capped
     /// at verification, so the total fits in usize.
     pub fn execution_fuel(&self) -> usize {
         self.width + self.program.len()
@@ -249,6 +317,7 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         self.run_sorted(input.by_tag(), Some(arena), fuel)
     }
 
+    #[inline]
     fn run_sorted(
         &self,
         input: &[Sheep],
@@ -265,23 +334,24 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
             return Err(RunError::AllocationFailed);
         }
         fuel.reserve(self.execution_fuel())?;
-        match arena {
-            Some(buf) => self.execute_on(&mut buf.borrow_sheep(input)?),
-            None => self.execute_on(&mut Scratch::copy_from(input)?),
+        // Both ordered shapes can reduce immutable input directly. Only
+        // arbitrary priority orders need the guarded mutable wire copy.
+        let winner = match self.shape {
+            Shape::Fold => input.iter().map(key).reduce(u32::min),
+            Shape::Balanced => balanced_min(input),
+            Shape::Other => {
+                let sheep = match arena {
+                    Some(buf) => interpret(&self.program, &mut buf.borrow_sheep(input)?),
+                    None => interpret(&self.program, &mut Scratch::copy_from(input)?),
+                }?;
+                return Ok(C::observe(sheep));
+            }
         }
-    }
-
-    fn execute_on(&self, wires: &mut [Sheep]) -> Result<C::Output, RunError> {
-        for &Merge(a, b) in &self.program {
-            let left = *wires.get(a).ok_or(RunError::InvalidProgram)?;
-            let right = *wires.get(b).ok_or(RunError::InvalidProgram)?;
-            // Read both records and write the same wire for either outcome.
-            let mask = left_mask(left.kg, right.kg);
-            let out = wires.get_mut(a.min(b)).ok_or(RunError::InvalidProgram)?;
-            out.kg = (left.kg & mask) | (right.kg & !mask);
-            out.tag.0 = (left.tag.0 & mask) | (right.tag.0 & !mask);
-        }
-        Ok(C::observe(*wires.first().ok_or(RunError::InvalidProgram)?))
+        .ok_or(RunError::InvalidProgram)?;
+        Ok(C::observe(Sheep {
+            tag: Tag(winner as u16),
+            kg: (winner >> 16) as u16,
+        }))
     }
 
     /// Replay against this exact incumbent. Certificate steps cannot choose
@@ -327,5 +397,91 @@ impl<C: SelectionContract> Selection<C, 0> {
         fuel: &mut Fuel,
     ) -> Result<C::Output, RunError> {
         self.run_sorted(input.by_tag(), Some(arena), fuel)
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn balanced(start: usize, n: usize, program: &mut Vec<Merge>) {
+        if n > 1 {
+            let mid = n.div_ceil(2);
+            balanced(start, mid, program);
+            balanced(start + mid, n - mid, program);
+            program.push(Merge(start, start + mid));
+        }
+    }
+
+    #[test]
+    fn ordered_reductions_match_the_interpreter_at_odd_and_even_widths() {
+        for width in (1..=65).chain([127, 256, MAX_WIDTH]) {
+            let mut tree = Vec::new();
+            balanced(0, width, &mut tree);
+            let fold = (1..width).map(|i| Merge(0, i)).collect::<Vec<_>>();
+            let mut arena = Arena::try_new(width).unwrap();
+            for program in [&fold, &tree] {
+                let cost = 2 * width - 1;
+                let plan = Selection::<MinSheepIndependent, 0>::verify_width(
+                    width,
+                    program,
+                    &mut VerifyFuel::new(cost),
+                )
+                .unwrap();
+                assert!(!matches!(plan.shape, Shape::Other));
+                for minimum in [0, width / 2, width - 1, width, width + 1] {
+                    let mut sheep: Vec<_> = (0..width)
+                        .map(|i| Sheep {
+                            tag: Tag(u16::MAX - i as u16),
+                            kg: if i == minimum || i + 1 == minimum {
+                                0
+                            } else {
+                                u16::MAX
+                            },
+                        })
+                        .collect();
+                    let flock = RuntimeFlock::try_from(sheep.as_slice()).unwrap();
+                    sheep.reverse();
+                    let winner = interpret(program, &mut sheep).unwrap();
+                    let mut fuel = Fuel::new(cost);
+                    assert_eq!(
+                        plan.run_runtime_in(&flock, &mut arena, &mut fuel),
+                        Ok(winner.tag)
+                    );
+                    assert_eq!(fuel.remaining(), 0);
+                    assert_eq!(
+                        plan.run_runtime(&flock, &mut Fuel::new(cost)),
+                        Ok(winner.tag)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_swapped_subtree_changes_tie_priority() {
+        let mut program = Vec::new();
+        balanced(0, 16, &mut program);
+        let plan = |p: &[Merge]| {
+            Selection::<MinSheepIndependent, 16>::verify(p, &mut VerifyFuel::new(64)).unwrap()
+        };
+        assert!(matches!(plan(&program).shape, Shape::Balanced));
+        program.push(Merge(0, 0));
+        assert!(matches!(plan(&program).shape, Shape::Other));
+        program.pop();
+        let Merge(a, b) = program.pop().unwrap();
+        program.push(Merge(b, a));
+        let swapped = plan(&program);
+        assert!(matches!(swapped.shape, Shape::Other));
+        let records = std::array::from_fn(|i| Sheep {
+            tag: Tag(i as u16),
+            kg: 42,
+        });
+        let flock = Flock::try_from(records).unwrap();
+        assert_eq!(swapped.run(&flock, &mut Fuel::new(31)), Ok(Tag(8)));
+        assert!(matches!(
+            Selection::<MinSheepCanonical, 16>::verify(&program, &mut VerifyFuel::new(64)),
+            Err(ProofError::NonCanonical)
+        ));
     }
 }

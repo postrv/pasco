@@ -69,6 +69,10 @@ fn normalize(mut sheep: Vec<Sheep>) -> Result<Vec<Sheep>, &'static str> {
         crate::memory::clear(&mut sheep);
         return Err("unsupported flock width");
     }
+    // Already ordered public tags need just one pass for uniqueness.
+    if sheep.is_sorted_by(|a, b| a.tag < b.tag) {
+        return Ok(sheep);
+    }
     sheep.sort_unstable_by_key(|s| s.tag);
     if !sheep.is_sorted_by(|a, b| a.tag < b.tag) {
         crate::memory::clear(&mut sheep);
