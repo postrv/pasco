@@ -5,7 +5,7 @@
 use super::MAX_NODES;
 use super::wire::{GraphNode, GraphPlan};
 use crate::contract::Projection::{And, Bucket, Diff, Threshold};
-use crate::proof::spread::{Step, Step::Compare, propose_width as claims};
+use crate::proof::spread::{Step, propose_width as claims, tournament_steps};
 use crate::proof::wire::{encode_dynamic_width, spread_threshold};
 use crate::proof::{MAX_WIDTH, ProofError, reserved};
 use GraphNode::{CountAtLeast, Endpoints, Flag, OrderStatistic, Project, Scan, SumClamped};
@@ -41,20 +41,7 @@ fn tournament_width(width: usize) -> Result<Vec<Step>, ProofError> {
         return Err(ProofError::InvalidWidth);
     }
     let mut program = reserved(2 * width)?;
-    for i in (0..width - 1).step_by(2) {
-        program.push(Compare(i, i + 1));
-    }
-    let mut half = 2;
-    while half < width {
-        for start in (0..width).step_by(2 * half) {
-            let mid = start + half;
-            if mid < width {
-                program.push(Compare(start, mid));
-                program.push(Compare(mid - 1, (start + 2 * half).min(width) - 1));
-            }
-        }
-        half *= 2;
-    }
+    program.extend(tournament_steps(width));
     Ok(program)
 }
 

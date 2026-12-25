@@ -2,9 +2,12 @@
 //! of the outer wires. A flag can additionally be proved by following the
 //! possible positions of both extrema through comparisons and probes.
 
+mod tournament;
+pub(crate) use tournament::{is_tournament, tournament_steps};
+
 use std::marker::PhantomData;
 
-use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, left_mask, reserved};
+use super::{MAX_STEPS, MAX_WIDTH, ProofError, RunError, VerifyFuel, reserved};
 use crate::{
     Fuel,
     contract::CostMode,
@@ -28,13 +31,12 @@ impl Step {
         wires.get_disjoint_mut([i, j]).ok()
     }
 
+    #[inline]
     fn execute(self, wires: &mut [u16], threshold: Option<u16>) -> Result<bool, RunError> {
         let [a, b] = self.pair(wires).ok_or(RunError::InvalidProgram)?;
         match self {
             Step::Compare(..) => {
-                let swap = (*a ^ *b) & !left_mask(*a, *b);
-                *a ^= swap;
-                *b ^= swap;
+                (*a, *b) = ((*a).min(*b), (*a).max(*b));
                 Ok(false)
             }
             Step::Probe(..) => Ok(a.abs_diff(*b) >= threshold.ok_or(RunError::InvalidProgram)?),
@@ -186,30 +188,45 @@ fn check_claims<const N: usize>(
     })
 }
 
-// Validate the caller's slice against the verified width before reserving
-// fuel or copying any readings. Both storage paths clear their own wires.
-fn with_wires<T>(
+// Preserve the arena capacity check and charge even when a reduction can
+// run directly from the input. Never read a wire until preflight succeeds.
+#[inline]
+fn preflight(
     width: usize,
     input: &[u16],
-    arena: Option<&mut Arena>,
+    arena: Option<&Arena>,
     fuel: &mut Fuel,
     upfront: usize,
-    execute: impl FnOnce(&mut [u16], &mut Fuel) -> Result<T, RunError>,
-) -> Result<T, RunError> {
+) -> Result<(), RunError> {
     if input.len() != width {
         return Err(RunError::InvalidProgram);
     }
-    if arena.as_ref().is_some_and(|a| a.capacity() < width) {
+    if arena.is_some_and(|a| a.capacity() < width) {
         return Err(RunError::AllocationFailed);
     }
     fuel.reserve(upfront)?;
+    Ok(())
+}
+
+// Both mutable storage paths clear their own wires.
+fn with_wires<T>(
+    input: &[u16],
+    arena: Option<&mut Arena>,
+    execute: impl FnOnce(&mut [u16]) -> Result<T, RunError>,
+) -> Result<T, RunError> {
     if let Some(arena) = arena {
         let mut wires = arena.borrow_u16(input)?;
-        execute(&mut wires, fuel)
+        execute(&mut wires)
     } else {
         let mut wires = Scratch::copy_from(input)?;
-        execute(&mut wires, fuel)
+        execute(&mut wires)
     }
+}
+
+fn endpoints(wires: &[u16]) -> Result<(u16, u16), RunError> {
+    let first = wires.first().ok_or(RunError::InvalidProgram)?;
+    let last = wires.last().ok_or(RunError::InvalidProgram)?;
+    Ok((*first, *last))
 }
 
 /// A comparison-only network returning the exact minimum and maximum.
@@ -219,6 +236,7 @@ pub struct Endpoints<const N: usize> {
     width: usize,
     program: Vec<Step>,
     depth: usize,
+    tournament: bool,
 }
 
 impl<const N: usize> Endpoints<N> {
@@ -252,6 +270,7 @@ impl<const N: usize> Endpoints<N> {
             width,
             program: steps,
             depth,
+            tournament: is_tournament(width, program),
         })
     }
 
@@ -280,29 +299,23 @@ impl<const N: usize> Endpoints<N> {
         self.run_slice(input, Some(arena), fuel)
     }
 
+    #[inline]
     pub(crate) fn run_slice(
         &self,
         input: &[u16],
         arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<(u16, u16), RunError> {
-        with_wires(
-            self.width,
-            input,
-            arena,
-            fuel,
-            self.max_fuel(),
-            |wires, _| self.execute_on(wires),
-        )
-    }
-
-    fn execute_on(&self, wires: &mut [u16]) -> Result<(u16, u16), RunError> {
-        for &step in &self.program {
-            step.execute(wires, None)?;
+        preflight(self.width, input, arena.as_deref(), fuel, self.max_fuel())?;
+        if self.tournament {
+            return tournament::execute(input);
         }
-        let first = wires.first().ok_or(RunError::InvalidProgram)?;
-        let last = wires.last().ok_or(RunError::InvalidProgram)?;
-        Ok((*first, *last))
+        with_wires(input, arena, |wires| {
+            for &step in &self.program {
+                step.execute(wires, None)?;
+            }
+            endpoints(wires)
+        })
     }
 }
 
@@ -322,6 +335,7 @@ pub(crate) struct Dynamic<const N: usize> {
     min: usize,
     max: usize,
     depth: usize,
+    tournament: bool,
 }
 
 /// Check one local claim per instruction. Each probe examines two values
@@ -380,6 +394,9 @@ pub(super) fn verify_dynamic<const N: usize>(
         threshold,
         mode,
         program: steps,
+        tournament: mode == CostMode::Oblivious
+            && first_probe.is_none()
+            && is_tournament(width, program),
         min,
         max,
         depth,
@@ -431,7 +448,7 @@ impl<const N: usize, const K: u16, M: Mode> Checked<N, K, M> {
         self.checked.max
     }
 
-    /// The shortest execution, including the initial copy of all N readings.
+    /// The shortest execution, including the input charge for all N readings.
     pub fn min_fuel(&self) -> usize {
         self.checked.width + self.min_work()
     }
@@ -489,20 +506,19 @@ impl<const N: usize> Dynamic<N> {
         }
     }
 
+    #[inline]
     pub(crate) fn run_slice(
         &self,
         input: &[u16],
         arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<bool, RunError> {
-        with_wires(
-            self.width,
-            input,
-            arena,
-            fuel,
-            self.upfront(),
-            |wires, fuel| self.execute_on(wires, fuel),
-        )
+        preflight(self.width, input, arena.as_deref(), fuel, self.upfront())?;
+        if self.tournament {
+            let (lo, hi) = tournament::execute(input)?;
+            return Ok(lo.abs_diff(hi) >= self.threshold);
+        }
+        with_wires(input, arena, |wires| self.execute_on(wires, fuel))
     }
 
     fn execute_on(&self, wires: &mut [u16], fuel: &mut Fuel) -> Result<bool, RunError> {
@@ -523,9 +539,8 @@ impl<const N: usize> Dynamic<N> {
                 }
             }
         }
-        let first = wires.first().ok_or(RunError::InvalidProgram)?;
-        let last = wires.last().ok_or(RunError::InvalidProgram)?;
-        Ok(hit | (first.abs_diff(*last) >= self.threshold))
+        let (first, last) = endpoints(wires)?;
+        Ok(hit | (first.abs_diff(last) >= self.threshold))
     }
 }
 
