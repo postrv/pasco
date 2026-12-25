@@ -1,5 +1,7 @@
 //! The local CLI acts as the batch owner. Its noticeboard lasts for one invocation.
 mod evolve;
+mod kernels;
+pub use kernels::kernels;
 mod storage;
 mod transport;
 pub use evolve::evolve;

@@ -21,6 +21,8 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
                     [--batch -] [--ledger FILE] [--logbook FILE] [--proposer builtin|COMMAND [ARGS...]]
+       pasco emit FILE.pasco [--logbook FILE] --wasm FILE
+       pasco bench FILE.pasco --logbook FILE [--iterations N] [--wasm]
        pasco verify FILE.pasco --logbook FILE
        pasco rollback FILE.pasco --logbook FILE
        pasco proposer | selection-proposer";
@@ -152,6 +154,9 @@ fn cli(args: &[String]) -> Result<(), String> {
             if matches!(cmd.as_str(), "verify" | "rollback") && flag == "--logbook" =>
         {
             cli::audit(path, book, cmd == "rollback")
+        }
+        [cmd, path, args @ ..] if matches!(cmd.as_str(), "emit" | "bench") => {
+            cli::kernels(cmd, path, args)
         }
         [cmd, path, tail @ ..] if cmd == "evolve" => cli::evolve(path, tail),
         [cmd] if cmd == "selection-proposer" => {

@@ -46,6 +46,7 @@ pub mod signalbook {
 pub mod spread;
 pub mod tags;
 mod theory;
+pub mod wasm;
 
 pub use memory::Arena;
 pub use plan::Plan;

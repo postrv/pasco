@@ -490,3 +490,16 @@ and which assumptions a future optimizer must preserve.
   reusable certified lemma. Try `cargo run -- evolve examples/flock.pasco`.
   The [Signalbook guide](docs/signalbook.md) explains ties, fuel and the
   precise disclosure limits for each query.
+
+## Measure the implementation
+
+With a saved farm Logbook, compare the anchor and active graph on the
+same synthetic input. The [kernel guide](docs/kernels.md) explains the
+timed operations, the owner-only Wasm interface and the optional Node.js
+measurement. Fuel and depth predict different things from elapsed time.
+
+```sh
+cargo run --release -- bench examples/farm.pasco --logbook farm.logbook
+cargo run --release -- emit examples/farm.pasco --logbook farm.logbook --wasm farm.wasm
+cargo run --release -- bench examples/farm.pasco --logbook farm.logbook --wasm
+```
