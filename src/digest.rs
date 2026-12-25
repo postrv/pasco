@@ -204,44 +204,94 @@ pub fn sha256(bytes: &[u8]) -> Digest {
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
-    let mut w = [0u32; 64];
+    let mut w = [0u32; 16];
     let (words, _) = block.as_chunks::<4>();
-    for (slot, bytes) in w.iter_mut().take(16).zip(words.iter()) {
+    for (slot, bytes) in w.iter_mut().zip(words.iter()) {
         *slot = u32::from_be_bytes(*bytes);
-    }
-    for i in 16..64 {
-        let w15 = w.get(i - 15).copied().unwrap_or(0);
-        let w2 = w.get(i - 2).copied().unwrap_or(0);
-        let w16 = w.get(i - 16).copied().unwrap_or(0);
-        let w7 = w.get(i - 7).copied().unwrap_or(0);
-        let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
-        let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
-        if let Some(slot) = w.get_mut(i) {
-            *slot = w16.wrapping_add(s0).wrapping_add(w7).wrapping_add(s1);
-        }
     }
 
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for (&ki, &wi) in K.iter().zip(w.iter()) {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ ((!e) & g);
-        let temp1 = h
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(ki)
-            .wrapping_add(wi);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let temp2 = s0.wrapping_add(maj);
 
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(temp1);
-        d = c;
-        c = b;
-        b = a;
-        a = temp1.wrapping_add(temp2);
+    macro_rules! round {
+        ($ki:expr, $wi:expr) => {{
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add($ki)
+                .wrapping_add($wi);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }};
+    }
+
+    let ([k0, k1, k2, k3], _) = K.as_chunks::<16>() else {
+        return;
+    };
+    for (&ki, &wi) in k0.iter().zip(w.iter()) {
+        round!(ki, wi);
+    }
+
+    // Sliding 16-word message schedule with fixed offsets avoids bounds checks.
+    for k_chunk in [k1, k2, k3] {
+        let [
+            mut w0,
+            mut w1,
+            mut w2,
+            mut w3,
+            mut w4,
+            mut w5,
+            mut w6,
+            mut w7,
+            mut w8,
+            mut w9,
+            mut w10,
+            mut w11,
+            mut w12,
+            mut w13,
+            mut w14,
+            mut w15,
+        ] = w;
+        macro_rules! extend {
+            ($dst:ident, $m15:ident, $m7:ident, $m2:ident) => {{
+                let s0 = $m15.rotate_right(7) ^ $m15.rotate_right(18) ^ ($m15 >> 3);
+                let s1 = $m2.rotate_right(17) ^ $m2.rotate_right(19) ^ ($m2 >> 10);
+                $dst = $dst.wrapping_add(s0).wrapping_add($m7).wrapping_add(s1);
+            }};
+        }
+        extend!(w0, w1, w9, w14);
+        extend!(w1, w2, w10, w15);
+        extend!(w2, w3, w11, w0);
+        extend!(w3, w4, w12, w1);
+        extend!(w4, w5, w13, w2);
+        extend!(w5, w6, w14, w3);
+        extend!(w6, w7, w15, w4);
+        extend!(w7, w8, w0, w5);
+        extend!(w8, w9, w1, w6);
+        extend!(w9, w10, w2, w7);
+        extend!(w10, w11, w3, w8);
+        extend!(w11, w12, w4, w9);
+        extend!(w12, w13, w5, w10);
+        extend!(w13, w14, w6, w11);
+        extend!(w14, w15, w7, w12);
+        extend!(w15, w0, w8, w13);
+        w = [
+            w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15,
+        ];
+        for (&ki, &wi) in k_chunk.iter().zip(w.iter()) {
+            round!(ki, wi);
+        }
     }
 
     let deltas = [a, b, c, d, e, f, g, h];

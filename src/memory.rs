@@ -16,6 +16,10 @@ pub(crate) trait Wire: Copy {
     const ZERO: Self;
 }
 
+impl Wire for u8 {
+    const ZERO: Self = 0;
+}
+
 impl Wire for u16 {
     const ZERO: Self = 0;
 }
@@ -89,6 +93,7 @@ pub struct Arena {
     capacity: usize,
     u16s: Vec<u16>,
     sheep: Vec<Sheep>,
+    bytes: Vec<u8>,
 }
 
 impl Arena {
@@ -100,10 +105,13 @@ impl Arena {
         u16s.resize(capacity, 0);
         let mut sheep = reserved(capacity)?;
         sheep.resize(capacity, Sheep::ZERO);
+        let mut bytes = reserved(capacity)?;
+        bytes.resize(capacity, 0);
         Ok(Self {
             capacity,
             u16s,
             sheep,
+            bytes,
         })
     }
 
@@ -124,12 +132,24 @@ impl Arena {
     ) -> Result<ArenaSlice<'a, Sheep>, RunError> {
         borrow_from(&mut self.sheep, input)
     }
+
+    pub(crate) fn borrow_bytes<'a>(
+        &'a mut self,
+        len: usize,
+    ) -> Result<ArenaSlice<'a, u8>, RunError> {
+        let slice = self
+            .bytes
+            .get_mut(..len)
+            .ok_or(RunError::AllocationFailed)?;
+        Ok(ArenaSlice(slice))
+    }
 }
 
 impl Drop for Arena {
     fn drop(&mut self) {
         clear(&mut self.u16s);
         clear(&mut self.sheep);
+        clear(&mut self.bytes);
     }
 }
 
@@ -205,5 +225,24 @@ mod tests {
             small.borrow_u16(&wide).err(),
             Some(RunError::AllocationFailed)
         );
+    }
+
+    #[test]
+    fn arena_borrow_bytes_clears_on_drop_and_enforces_capacity() {
+        let mut arena = Arena::try_new(64).unwrap();
+        assert_eq!(
+            arena.borrow_bytes(65).err(),
+            Some(RunError::AllocationFailed)
+        );
+        let ptr_before = arena.bytes.as_ptr();
+        {
+            let mut slice = arena.borrow_bytes(37).unwrap();
+            assert_eq!(slice.len(), 37);
+            for (i, b) in slice.iter_mut().enumerate() {
+                *b = (i as u8).wrapping_add(1);
+            }
+        }
+        assert_eq!(arena.bytes.as_ptr(), ptr_before);
+        assert!(arena.bytes.iter().all(|&b| b == 0));
     }
 }

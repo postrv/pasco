@@ -14,77 +14,108 @@ use crate::{Arena, Fuel};
 /// The caller owns this service. Neither the proof checker nor the optimizer
 /// gets a flock. Flock values are supplied only to the owner-side run method.
 pub struct FlockSession {
-    engine: Box<dyn Engine>,
+    engine: Engine,
     policy: GraphPolicy,
     archive: Archive,
 }
 
-// Erase only the two supported runtime selector types. All lemma tables and
-// admissions stay typed by the original observation.
-trait Engine {
-    fn records(&self) -> &[Record];
-    fn verify(&self) -> bool;
-    fn cost(&self) -> Cost;
-    fn snapshot(&self) -> Result<Vec<u8>, ProofError>;
-    fn lemmas(&self) -> Vec<Digest>;
-    fn admit(&mut self, kind: Kind, frame: &[u8], fuel: &mut VerifyFuel) -> Result<(), Declined>;
-    fn restore(&mut self) -> Result<(), Declined>;
-    fn execute(
-        &self,
-        input: &RuntimeFlock,
-        arena: &mut Arena,
-        fuel: &mut Fuel,
-    ) -> Result<Tag, crate::proof::RunError>;
+// Direct two-variant dispatch avoids vtable indirection on the execution path
+// while keeping all lemma tables and admissions typed by the original observation.
+enum Engine {
+    Canonical(ProofService<MinSheepCanonical, 0>),
+    Independent(ProofService<MinSheepIndependent, 0>),
 }
 
-impl<C: SelectionContract<Output = Tag>> Engine for ProofService<C, 0> {
+fn admit_service<C: SelectionContract<Output = Tag>>(
+    service: &mut ProofService<C, 0>,
+    kind: Kind,
+    frame: &[u8],
+    fuel: &mut VerifyFuel,
+) -> Result<(), Declined> {
+    match kind {
+        Kind::Lemma => {
+            let before = service.revision();
+            service
+                .register_lemma_bytes(frame, fuel)
+                .map_err(|_| Declined)?;
+            if service.revision() == before {
+                return Err(Declined);
+            }
+            Ok(())
+        }
+        Kind::Upgrade => service.auto_upgrade(fuel).try_upgrade(frame),
+    }
+}
+
+impl Engine {
     fn records(&self) -> &[Record] {
-        self.history()
+        match self {
+            Self::Canonical(s) => s.history(),
+            Self::Independent(s) => s.history(),
+        }
     }
     fn verify(&self) -> bool {
-        self.verify_chain()
+        match self {
+            Self::Canonical(s) => s.verify_chain(),
+            Self::Independent(s) => s.verify_chain(),
+        }
     }
     fn cost(&self) -> Cost {
-        self.cost()
+        match self {
+            Self::Canonical(s) => s.cost(),
+            Self::Independent(s) => s.cost(),
+        }
     }
     fn snapshot(&self) -> Result<Vec<u8>, ProofError> {
-        encode_upgrade_width::<C>(self.width(), self.revision(), self.program(), &[])
+        match self {
+            Self::Canonical(s) => {
+                encode_upgrade_width::<MinSheepCanonical>(s.width(), s.revision(), s.program(), &[])
+            }
+            Self::Independent(s) => encode_upgrade_width::<MinSheepIndependent>(
+                s.width(),
+                s.revision(),
+                s.program(),
+                &[],
+            ),
+        }
     }
     fn lemmas(&self) -> Vec<Digest> {
-        self.lemma_digests().collect()
+        match self {
+            Self::Canonical(s) => s.lemma_digests().collect(),
+            Self::Independent(s) => s.lemma_digests().collect(),
+        }
     }
     fn admit(&mut self, kind: Kind, frame: &[u8], fuel: &mut VerifyFuel) -> Result<(), Declined> {
-        match kind {
-            Kind::Lemma => {
-                let before = self.revision();
-                self.register_lemma_bytes(frame, fuel)
-                    .map_err(|_| Declined)?;
-                if self.revision() == before {
-                    return Err(Declined);
-                }
-                Ok(())
-            }
-            Kind::Upgrade => self.auto_upgrade(fuel).try_upgrade(frame),
+        match self {
+            Self::Canonical(s) => admit_service(s, kind, frame, fuel),
+            Self::Independent(s) => admit_service(s, kind, frame, fuel),
         }
     }
     fn restore(&mut self) -> Result<(), Declined> {
-        self.rollback().map_err(|_| Declined)
+        match self {
+            Self::Canonical(s) => s.rollback().map_err(|_| Declined),
+            Self::Independent(s) => s.rollback().map_err(|_| Declined),
+        }
     }
+    #[inline(always)]
     fn execute(
         &self,
         input: &RuntimeFlock,
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<Tag, crate::proof::RunError> {
-        self.run_runtime_in(input, arena, fuel)
+        match self {
+            Self::Canonical(s) => s.run_runtime_in(input, arena, fuel),
+            Self::Independent(s) => s.run_runtime_in(input, arena, fuel),
+        }
     }
 }
 
-fn deploy<C: SelectionContract<Output = Tag> + 'static>(
+fn deploy<C: SelectionContract<Output = Tag>>(
     source: &CompiledFlock,
-) -> Result<Box<dyn Engine>, &'static str> {
+) -> Result<ProofService<C, 0>, &'static str> {
     let initial: Vec<_> = (1..source.width).map(|i| Merge(0, i)).collect();
-    let service = ProofService::<C, 0>::deploy_runtime(
+    ProofService::<C, 0>::deploy_runtime(
         source.width,
         &initial,
         source.fuel - source.width,
@@ -92,15 +123,16 @@ fn deploy<C: SelectionContract<Output = Tag> + 'static>(
         source.policy.limits,
         &mut VerifyFuel::new(2 * source.width),
     )
-    .map_err(|_| "Tagged deployment failed.")?;
-    Ok(Box::new(service))
+    .map_err(|_| "Tagged deployment failed.")
 }
 
 impl FlockSession {
     pub fn open(source: &CompiledFlock, saved: Option<&[u8]>) -> Result<Self, &'static str> {
         let engine = match source.kind {
-            SelectionKind::Canonical => deploy::<MinSheepCanonical>(source)?,
-            SelectionKind::Independent => deploy::<MinSheepIndependent>(source)?,
+            SelectionKind::Canonical => Engine::Canonical(deploy::<MinSheepCanonical>(source)?),
+            SelectionKind::Independent => {
+                Engine::Independent(deploy::<MinSheepIndependent>(source)?)
+            }
         };
         let mut h = Hasher::new();
         h.update(b"Pasco flock v1\0");
@@ -124,6 +156,10 @@ impl FlockSession {
             },
         };
         if let Some(bytes) = saved {
+            // Bound total replay verification work even if a crafted source
+            // declares an arbitrarily large verify limit.
+            const MAX_REPLAY_VERIFY: usize = 2_000_000;
+            let mut replay_budget = VerifyFuel::new(MAX_REPLAY_VERIFY);
             for (index, entry) in parse(bytes, id)?.into_iter().enumerate() {
                 let bad = "Invalid tagged logbook record.";
                 match entry.header.get(4).copied() {
@@ -145,7 +181,7 @@ impl FlockSession {
                         let reply = protocol::encode_reply(session.head(), kind, entry.frame)
                             .map_err(|_| bad)?;
                         session
-                            .submit(&mut VerifyFuel::new(source.policy.max_verify), &reply)
+                            .submit(&mut replay_budget, &reply)
                             .map_err(|_| bad)?;
                     }
                     _ => return Err(bad),
@@ -219,6 +255,7 @@ impl FlockSession {
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         self.archive.encode(self.history())
     }
+    #[inline(always)]
     pub fn run_in(
         &self,
         input: &RuntimeFlock,

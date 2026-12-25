@@ -9,7 +9,7 @@ pub use service::{PrivateGraphService, PrivateServiceRun};
 use std::fmt;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use crate::contract::{
@@ -53,7 +53,19 @@ pub enum Disclosure {
     ReviewFlag(BoardId),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct BatchId(u64);
+
+static NEXT_BATCH_ID: AtomicU64 = AtomicU64::new(1);
+
+impl BatchId {
+    fn fresh() -> Self {
+        Self(NEXT_BATCH_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 struct Batch {
+    id: BatchId,
     disclosure: Disclosure,
     released: AtomicBool,
 }
@@ -61,6 +73,7 @@ struct Batch {
 impl Batch {
     fn new(disclosure: Disclosure) -> Arc<Self> {
         Arc::new(Self {
+            id: BatchId::fresh(),
             disclosure,
             released: AtomicBool::new(false),
         })
@@ -104,7 +117,7 @@ impl OwnerKey {
     }
 
     pub fn read_selection<T: Copy>(&self, selected: &Selected<T>) -> Option<T> {
-        Arc::ptr_eq(&self.0, &selected.batch).then_some(selected.value)
+        (self.0.id == selected.batch).then_some(selected.value)
     }
 }
 
@@ -124,7 +137,7 @@ pub struct PrivateFlock<const N: usize = 4> {
 /// ```
 pub struct Selected<T> {
     value: T,
-    batch: Arc<Batch>,
+    batch: BatchId,
 }
 
 impl<const N: usize> PrivateFlock<N> {
@@ -141,7 +154,7 @@ impl<const N: usize> PrivateFlock<N> {
     ) -> Result<Selected<C::Output>, RunError> {
         Ok(Selected {
             value: service.run(&self.flock, fuel)?,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.id,
         })
     }
 
@@ -153,7 +166,7 @@ impl<const N: usize> PrivateFlock<N> {
     ) -> Result<Selected<C::Output>, RunError> {
         Ok(Selected {
             value: service.run_in(&self.flock, arena, fuel)?,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.id,
         })
     }
 }
@@ -196,7 +209,7 @@ impl<const N: usize> PrivateContract<'_, N> {
     pub fn run(&self, fuel: &mut Fuel) -> Result<Selected<Value>, RunError> {
         Ok(Selected {
             value: self.contract.run(&self.input.kg, fuel)?,
-            batch: Arc::clone(&self.input.batch),
+            batch: self.input.batch.id,
         })
     }
 
@@ -214,11 +227,14 @@ impl<const N: usize> PrivateContract<'_, N> {
         ) {
             return Err(DeriveError::Effect);
         }
-        let Selected { value, batch } = self.run(fuel)?;
+        let Selected { value, .. } = self.run(fuel)?;
         let Value::Flag(flag) = value else {
             return Err(DeriveError::Projection);
         };
-        Ok(Review { flag, batch })
+        Ok(Review {
+            flag,
+            batch: Arc::clone(&self.input.batch),
+        })
     }
 }
 
@@ -230,8 +246,31 @@ pub struct ReviewSlot(OutputId);
 /// the matching `OwnerKey`; review outputs carry the shared batch release bit.
 pub struct PrivateGraphRun {
     values: GraphValues,
-    batch: Arc<Batch>,
+    batch: BatchHandle,
     review_slot: Option<OutputId>,
+}
+
+enum BatchHandle {
+    OwnerOnly(BatchId),
+    Reviewable(Arc<Batch>),
+}
+
+impl BatchHandle {
+    #[inline(always)]
+    fn id(&self) -> BatchId {
+        match self {
+            Self::OwnerOnly(id) => *id,
+            Self::Reviewable(batch) => batch.id,
+        }
+    }
+
+    #[inline(always)]
+    fn clone_shared(&self) -> Option<Arc<Batch>> {
+        match self {
+            Self::OwnerOnly(_) => None,
+            Self::Reviewable(batch) => Some(Arc::clone(batch)),
+        }
+    }
 }
 
 impl PrivateGraphRun {
@@ -242,7 +281,7 @@ impl PrivateGraphRun {
         let value = self.values.get(id)?;
         Some(Selected {
             value,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.id(),
         })
     }
 
@@ -255,7 +294,7 @@ impl PrivateGraphRun {
         };
         Some(Review {
             flag,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.clone_shared()?,
         })
     }
 }
@@ -364,10 +403,15 @@ impl<const N: usize> PrivateGraph<'_, N> {
     }
 
     pub fn execute(&self, fuel: &mut Fuel) -> Result<PrivateGraphRun, GraphError> {
+        let batch = if self.review_slot.is_some() {
+            BatchHandle::Reviewable(Arc::clone(self.input.batch))
+        } else {
+            BatchHandle::OwnerOnly(self.input.batch.id)
+        };
         let values = self.graph.execute(self.input.kg, None, fuel)?;
         Ok(PrivateGraphRun {
             values,
-            batch: Arc::clone(self.input.batch),
+            batch,
             review_slot: self.review_slot,
         })
     }
@@ -377,10 +421,15 @@ impl<const N: usize> PrivateGraph<'_, N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<PrivateGraphRun, GraphError> {
+        let batch = if self.review_slot.is_some() {
+            BatchHandle::Reviewable(Arc::clone(self.input.batch))
+        } else {
+            BatchHandle::OwnerOnly(self.input.batch.id)
+        };
         let values = self.graph.execute(self.input.kg, Some(arena), fuel)?;
         Ok(PrivateGraphRun {
             values,
-            batch: Arc::clone(self.input.batch),
+            batch,
             review_slot: self.review_slot,
         })
     }
@@ -645,5 +694,67 @@ mod tests {
         let other = Noticeboard::default().id();
         assert_ne!(id, other);
         assert_eq!(format!("{id:?}"), format!("{other:?}"));
+    }
+
+    #[test]
+    fn owner_only_and_reviewable_services_enforce_authority_and_release_once() {
+        use crate::evolution::GraphPolicy;
+
+        // Owner-only service (BatchHandle::OwnerOnly) preserves owner isolation
+        // and never produces a Review.
+        let (w1, key1) = WeighIn::owned([10, 20, 30, 40], Disclosure::Private);
+        let (_, key2) = WeighIn::owned([10, 20, 30, 40], Disclosure::Private);
+        let mut g = w1.contract_graph(&key1, 64).unwrap();
+        let root = g.add_extrema().unwrap();
+        let diff = g.project(root, Projection::Diff).unwrap();
+        g.bind_owner(diff).unwrap();
+        let service = g.deploy(GraphPolicy::default()).unwrap();
+        let slot0 = service.slot(0).unwrap();
+        let mut arena = Arena::try_new(4).unwrap();
+        let run = service
+            .execute_in(&mut arena, &mut Fuel::new(service.cost().work))
+            .unwrap();
+        let sel = run.owner_output(&slot0).unwrap();
+        assert_eq!(key1.read_selection(&sel), Some(Value::Difference(30)));
+        assert_eq!(key2.read_selection(&sel), None);
+        assert!(run.review(&slot0).is_none());
+
+        // Reviewable service (BatchHandle::Reviewable) retains the shared
+        // release bit even after the service is dropped.
+        let mut board = Noticeboard::default();
+        let (w_rev, key_rev) = WeighIn::owned([5, 10, 15, 25], board.disclosure());
+        let mut g_rev = w_rev.contract_graph(&key_rev, 64).unwrap();
+        let root_rev = g_rev.add_extrema().unwrap();
+        let flag = g_rev
+            .project(root_rev, Projection::Threshold(THRESHOLD))
+            .unwrap();
+        g_rev.bind_owner(root_rev).unwrap();
+        g_rev.bind_board(flag, &board.id()).unwrap();
+        let svc_rev = g_rev.deploy(GraphPolicy::default()).unwrap();
+        let owner_slot = svc_rev.slot(0).unwrap();
+        let review_slot = svc_rev.slot(1).unwrap();
+        let run_a = svc_rev
+            .execute_in(&mut arena, &mut Fuel::new(svc_rev.cost().work))
+            .unwrap();
+        let run_b = svc_rev
+            .execute_in(&mut arena, &mut Fuel::new(svc_rev.cost().work))
+            .unwrap();
+        drop(svc_rev);
+
+        assert_eq!(
+            key_rev.read_selection(&run_a.owner_output(&owner_slot).unwrap()),
+            Some(Value::Extrema(5, 25))
+        );
+        assert!(run_a.owner_output(&review_slot).is_none());
+        let rev_a = run_a.review(&review_slot).unwrap();
+        let rev_b = run_b.review(&review_slot).unwrap();
+        assert_eq!(key_rev.read_review(&rev_a), Some(true));
+        assert_eq!(board.permit().post_review(&rev_a), Ok(()));
+        assert_eq!(board.posted(), Some(true));
+        // Second release from the same batch must still be denied.
+        assert_eq!(
+            board.permit().post_review(&rev_b),
+            Err(Denied::AlreadyReleased)
+        );
     }
 }

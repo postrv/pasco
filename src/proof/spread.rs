@@ -3,7 +3,7 @@
 //! possible positions of both extrema through comparisons and probes.
 
 mod tournament;
-pub(crate) use tournament::{is_tournament, tournament_steps};
+pub(crate) use tournament::{execute as extrema_slice, is_tournament, tournament_steps};
 
 use std::marker::PhantomData;
 

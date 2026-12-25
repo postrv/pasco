@@ -27,9 +27,8 @@ pub enum Observation {
 impl Observation {
     // Only for checked paths rooted at a single Extrema. No aggregate
     // or rank is determined by this pair in the general case.
-    #[inline]
-    pub(crate) fn evaluate_endpoints(self, lo: u16, hi: u16) -> Option<Value> {
-        let gap = hi.checked_sub(lo)?;
+    #[inline(always)]
+    pub(crate) fn evaluate_endpoints_gap(self, lo: u16, hi: u16, gap: u16) -> Option<Value> {
         Some(match self {
             Self::Extrema => Value::Extrema(lo, hi),
             Self::MinWeight => Value::Weight(lo),
@@ -39,11 +38,19 @@ impl Observation {
             Self::WithinRange(k) => Value::Flag(gap < k),
             Self::SpreadBucket(w) => Value::Bucket(gap.checked_div(w)?),
             Self::SpreadBand { at_least, below } => Value::Flag((gap >= at_least) & (gap < below)),
-            Self::Pair(a, b) => Value::Pair(a.read(lo, hi), b.read(lo, hi)),
+            Self::Pair(a, b) => Value::Pair(a.read_gap(lo, hi, gap), b.read_gap(lo, hi, gap)),
             Self::Sorted | Self::OrderStatistic(_) | Self::CountAtLeast(_) | Self::SumClamped => {
                 return None;
             }
         })
+    }
+
+    #[inline]
+    pub(crate) fn is_endpoint_derived(self) -> bool {
+        !matches!(
+            self,
+            Self::Sorted | Self::OrderStatistic(_) | Self::CountAtLeast(_) | Self::SumClamped
+        )
     }
 }
 
@@ -64,11 +71,21 @@ impl Scalar {
         }
     }
 
+    #[inline(always)]
     fn read(self, lo: u16, hi: u16) -> u16 {
         match self {
             Self::Min => lo,
             Self::Max => hi,
             Self::Diff => hi.abs_diff(lo),
+        }
+    }
+
+    #[inline(always)]
+    fn read_gap(self, lo: u16, hi: u16, gap: u16) -> u16 {
+        match self {
+            Self::Min => lo,
+            Self::Max => hi,
+            Self::Diff => gap,
         }
     }
 }

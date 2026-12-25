@@ -91,48 +91,70 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
     }
 
     pub fn execute(&self, fuel: &mut Fuel) -> Result<PrivateServiceRun, GraphError> {
-        Ok(self.seal(self.service.execute(self.input.kg, None, fuel)?))
+        let review = self.service.active().first_output_at(1, &self.yard);
+        let batch = if review.is_some() {
+            BatchHandle::Reviewable(Arc::clone(self.input.batch))
+        } else {
+            BatchHandle::OwnerOnly(self.input.batch.id)
+        };
+        let values = self.service.execute(self.input.kg, None, fuel)?;
+        Ok(PrivateServiceRun {
+            values,
+            batch,
+            review: review.map_or(u8::MAX, |id| id.index() as u8),
+        })
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn execute_in(
         &self,
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<PrivateServiceRun, GraphError> {
-        Ok(self.seal(self.service.execute(self.input.kg, Some(arena), fuel)?))
-    }
-
-    #[inline]
-    fn seal(&self, values: ServiceValues) -> PrivateServiceRun {
-        PrivateServiceRun {
+        // Owner-only services (no yard review slot) bind the run with a Copy
+        // monotonic BatchId instead of cloning Arc<Batch>, avoiding atomic
+        // refcount traffic on every batch while preserving exact identity and
+        // linear board release semantics whenever a review slot is present.
+        let review = self.service.active().first_output_at(1, &self.yard);
+        let batch = if review.is_some() {
+            BatchHandle::Reviewable(Arc::clone(self.input.batch))
+        } else {
+            BatchHandle::OwnerOnly(self.input.batch.id)
+        };
+        let values = self.service.execute(self.input.kg, Some(arena), fuel)?;
+        Ok(PrivateServiceRun {
             values,
-            batch: Arc::clone(self.input.batch),
-            review: self.service.active().output_for(&self.yard),
-        }
+            batch,
+            review: review.map_or(u8::MAX, |id| id.index() as u8),
+        })
     }
 }
 
 /// Values remain tied to their original epoch, even across later migrations.
 pub struct PrivateServiceRun {
     values: ServiceValues,
-    batch: Arc<Batch>,
-    review: Option<OutputId>,
+    batch: BatchHandle,
+    review: u8,
 }
 
 impl PrivateServiceRun {
+    #[inline(always)]
+    fn is_review(&self, slot: &GraphSlot) -> bool {
+        self.review != u8::MAX && usize::from(self.review) == slot.id.index()
+    }
+
     pub fn owner_output(&self, slot: &GraphSlot) -> Option<Selected<Value>> {
-        if self.review == Some(slot.id) {
+        if self.is_review(slot) {
             return None;
         }
         Some(Selected {
             value: self.values.get(slot)?,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.id(),
         })
     }
 
     pub fn review(&self, slot: &GraphSlot) -> Option<Review> {
-        if self.review != Some(slot.id) {
+        if !self.is_review(slot) {
             return None;
         }
         let Value::Flag(flag) = self.values.get(slot)? else {
@@ -140,7 +162,7 @@ impl PrivateServiceRun {
         };
         Some(Review {
             flag,
-            batch: Arc::clone(&self.batch),
+            batch: self.batch.clone_shared()?,
         })
     }
 }

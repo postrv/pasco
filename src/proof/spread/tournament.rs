@@ -24,26 +24,27 @@ pub(crate) fn is_tournament(width: usize, program: &[Step]) -> bool {
 
 type Ends = (u16, u16);
 
-#[inline]
+#[inline(always)]
 fn pair(a: u16, b: u16) -> Ends {
     (a.min(b), a.max(b))
 }
 
-// Each block only feeds its two outer wires to the next level. The
-// opposite outputs of these two comparisons have no consumers.
-#[inline]
+#[inline(always)]
 fn merge((al, ah): Ends, (bl, bh): Ends) -> Ends {
     (al.min(bl), ah.max(bh))
 }
 
-#[inline]
+#[inline(always)]
 fn four(a: u16, b: u16, c: u16, d: u16) -> Ends {
     merge(pair(a, b), pair(c, d))
 }
 
-// Keep the complete-block reduction separate so LLVM can vectorize
-// the two trees without including the dynamic tail.
-#[inline(never)]
+#[inline(always)]
+fn block8(&[a, b, c, d, e, f, g, h]: &[u16; 8]) -> Ends {
+    merge(four(a, b, c, d), four(e, f, g, h))
+}
+
+#[inline(always)]
 fn block16(&[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]: &[u16; 16]) -> Ends {
     let left = merge(four(a, b, c, d), four(e, f, g, h));
     let right = merge(four(i, j, k, l), four(m, n, o, p));
@@ -51,43 +52,39 @@ fn block16(&[a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]: &[u16; 16]) -> End
 }
 
 #[inline]
-pub(super) fn execute(wires: &[u16]) -> Result<Ends, RunError> {
+pub(crate) fn execute(wires: &[u16]) -> Result<Ends, RunError> {
     reduce(wires).ok_or(RunError::InvalidProgram)
 }
 
 #[inline]
-fn reduce(wires: &[u16]) -> Option<Ends> {
+pub(crate) fn reduce(wires: &[u16]) -> Option<Ends> {
+    if let ([a], []) = wires.as_chunks::<16>() {
+        return Some(block16(a));
+    }
     match *wires {
         [] => None,
         [a] => Some((a, a)),
         [a, b] => Some(pair(a, b)),
+        [a, b, c] => Some(merge(pair(a, b), (c, c))),
         [a, b, c, d] => Some(four(a, b, c, d)),
-        [a, b, c, d, e, f, g, h] => Some(merge(four(a, b, c, d), four(e, f, g, h))),
-        _ => match wires.as_chunks::<16>() {
-            ([a], []) => Some(block16(a)),
-            ([a, b], []) => Some(merge(block16(a), block16(b))),
-            ([a, b, c, d], []) => Some(merge(
-                merge(block16(a), block16(b)),
-                merge(block16(c), block16(d)),
-            )),
-            _ => split(wires),
-        },
+        _ => {
+            if let ([a], []) = wires.as_chunks::<8>() {
+                return Some(block8(a));
+            }
+            if let ([a, b], []) = wires.as_chunks::<16>() {
+                return Some(merge(block16(a), block16(b)));
+            }
+            Some(reduce_wide(wires))
+        }
     }
 }
 
-fn split(wires: &[u16]) -> Option<Ends> {
-    // At each level the left child is complete. The final block on the
-    // right can be short. Recursion depth is bounded by log2(MAX_WIDTH).
-    let half = wires.len().checked_next_power_of_two()? / 2;
-    let (left, right) = wires.split_at_checked(half)?;
-    let (lo, hi) = reduce(left)?;
-    if let &[x] = right {
-        // With a singleton the comparison against hi reads the high
-        // output of the comparison against lo on that same wire.
-        let (lo, next) = pair(lo, x);
-        return Some((lo, hi.max(next)));
-    }
-    Some(merge((lo, hi), reduce(right)?))
+// Clean fold over the full slice lets LLVM's LoopVectorize emit 4-way
+// unrolled 8-lane NEON umin/umax without scalar peels or stack spills.
+fn reduce_wide(wires: &[u16]) -> Ends {
+    wires
+        .iter()
+        .fold((u16::MAX, 0u16), |(lo, hi), &x| (lo.min(x), hi.max(x)))
 }
 
 #[cfg(test)]

@@ -124,11 +124,7 @@ pub(crate) fn extrema_fuel(width: usize) -> usize {
 #[inline]
 pub(crate) fn run_extrema(input: &[u16], fuel: &mut Fuel) -> Result<(u16, u16), RunError> {
     fuel.reserve(extrema_fuel(input.len()))?;
-    let (&first, rest) = input.split_first().ok_or(RunError::InvalidProgram)?;
-    let (lo, hi) = rest
-        .iter()
-        .fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-    Ok((lo, hi))
+    crate::proof::spread::extrema_slice(input)
 }
 
 struct Extrema;
