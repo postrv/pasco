@@ -18,9 +18,11 @@ use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
        pasco check FILE.pasco
-       pasco run FILE.pasco --batch WEIGHTS...  (or --batch - for stdin)
+       pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
-                    [--batch -] [--ledger FILE] [--proposer builtin|COMMAND [ARGS...]]
+                    [--batch -] [--ledger FILE] [--logbook FILE] [--proposer builtin|COMMAND [ARGS...]]
+       pasco verify FILE.pasco --logbook FILE
+       pasco rollback FILE.pasco --logbook FILE
        pasco proposer";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
@@ -145,8 +147,11 @@ fn legacy(args: &[String]) -> Result<(), &'static str> {
 fn cli(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
-        [cmd, path, flag, weights @ ..] if cmd == "run" && flag == "--batch" => {
-            cli::run(path, weights)
+        [cmd, path, tail @ ..] if cmd == "run" => cli::run(path, tail),
+        [cmd, path, flag, book]
+            if matches!(cmd.as_str(), "verify" | "rollback") && flag == "--logbook" =>
+        {
+            cli::audit(path, book, cmd == "rollback")
         }
         [cmd, path, tail @ ..] if cmd == "evolve" => cli::evolve(path, tail),
         [cmd] if cmd == "proposer" => {

@@ -725,8 +725,8 @@ Only the host can execute the result or spend the yard release.
 The SHA-256 head commits to public policy and revision history. Two batches
 with the same public history can have identical heads. The host checks
 authority locally and scopes output handles to a service and epoch. The
-CLI can export the compact chain for audit. Resuming execution would also
-require the accepted graphs and fresh host bindings.
+CLI can export the compact chain for audit. The [Logbook](docs/logbook.md) keeps the accepted proofs for replay
+under fresh host bindings.
 
 ## Trust boundary and open decisions
 

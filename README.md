@@ -75,6 +75,17 @@ standard input, or `--ledger FILE` to save the three linked revision records.
 The [proposer protocol](docs/proposer.md) also works with an external
 executable. Run only programs you trust with your account’s privileges.
 
+To keep an implementation across invocations, use a [Logbook](docs/logbook.md).
+Each command rechecks the accepted proofs from the source contract.
+
+```sh
+cargo run -- evolve examples/farm.pasco --logbook farm.logbook --attempts 1
+cargo run -- evolve examples/farm.pasco --logbook farm.logbook
+cargo run -- verify examples/farm.pasco --logbook farm.logbook
+cargo run -- run examples/farm.pasco --logbook farm.logbook --batch 52 61 48 55 63 50 57 60 49 54 58 51 56 62 53 59
+cargo run -- rollback examples/farm.pasco --logbook farm.logbook
+```
+
 The crate uses Rust 2024 and has no third-party dependencies. Run these from
 the project directory.
 

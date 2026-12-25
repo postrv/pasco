@@ -90,6 +90,7 @@ actual bindings.
 | `--attempts` | 128 | Total candidate submissions. The host can lower this ceiling. |
 | `--verify-total` | 256000 | Shared verification balance. A decline still spends the work already reserved. |
 | `--timeout-ms` | 5000 | Deadline per exchange and for clean shutdown. |
+| `--logbook FILE` | off | Create or resume a [verified history](logbook.md) with accepted proofs. |
 | `--ledger FILE` | off | Save the verified compact chain to a new file. Existing files are preserved. |
 
 The source’s `verify` clause also caps each attempt. The default reply cap

@@ -28,6 +28,7 @@ pub mod evolution;
 pub mod farm;
 pub mod frontend;
 pub mod graph;
+pub mod logbook;
 pub mod memory;
 mod orders;
 mod plan;
