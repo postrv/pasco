@@ -238,7 +238,10 @@ fn per_domain_disclosure_join_prevents_split_sink_and_binary_search_collusion() 
         })
     );
     // State remains intact after rejected attacks.
-    assert_eq!(graph.domain_disclosed(&regulator), Some(InfoClass::MinWeight));
+    assert_eq!(
+        graph.domain_disclosed(&regulator),
+        Some(InfoClass::MinWeight)
+    );
     assert_eq!(graph.domain_used_quota(&regulator), Some(1));
 }
 
@@ -283,7 +286,9 @@ fn graph_compares_single_fusion_against_shared_extrema_and_blocks_adaptive_nodes
     let mut fuel = Fuel::new(38);
     let run = private_graph.execute(&mut fuel).unwrap();
     assert_eq!(fuel.remaining(), 0);
-    yard.permit().post_review(&run.review(slot).unwrap()).unwrap();
+    yard.permit()
+        .post_review(&run.review(slot).unwrap())
+        .unwrap();
     assert_eq!(yard.posted(), Some(false));
 
     // A Disclosure::Private batch rejects any board binding.

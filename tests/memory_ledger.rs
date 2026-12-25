@@ -67,10 +67,7 @@ fn compact_ledger_hashes_records_and_lifts_the_eight_kib_proof_cap() {
         .unwrap();
     assert_eq!(compact.cost().depth, 2);
     assert_eq!(compact.ledger_bytes(), 2 * COMPACT_RECORD_BYTES);
-    assert_eq!(
-        compact.history()[1].frame_digest,
-        sha256(&compact_frame)
-    );
+    assert_eq!(compact.history()[1].frame_digest, sha256(&compact_frame));
     assert_eq!(
         compact.history()[1].prev_digest,
         compact.history()[0].digest
@@ -159,7 +156,9 @@ fn reusable_arena_runs_wide_programs_without_reallocating_and_guards_capacity() 
     let mut small = Arena::try_new(INLINE_WIRES).unwrap();
     let mut fuel = Fuel::new(service.execution_fuel());
     assert_eq!(
-        private_flock.select_in(&service, &mut small, &mut fuel).err(),
+        private_flock
+            .select_in(&service, &mut small, &mut fuel)
+            .err(),
         Some(RunError::AllocationFailed)
     );
     // Undersized arena fails before charging execution fuel.
@@ -168,7 +167,9 @@ fn reusable_arena_runs_wide_programs_without_reallocating_and_guards_capacity() 
     let mut arena = Arena::try_new(W).unwrap();
     for _ in 0..8 {
         let mut f = Fuel::new(service.execution_fuel());
-        let selected = private_flock.select_in(&service, &mut arena, &mut f).unwrap();
+        let selected = private_flock
+            .select_in(&service, &mut arena, &mut f)
+            .unwrap();
         assert_eq!(flock_owner.read_selection(&selected), Some(Tag(78)));
         assert_eq!(f.remaining(), 0);
     }

@@ -72,7 +72,9 @@ fn demo() {
     let mut early = vec![Probe(0, 1)];
     early.extend_from_slice(&steps);
     let mut vfuel = VerifyFuel::new(200);
-    let adaptive = verify_spread::<16, 10, Adaptive>(&early, &propose::<16>(&early).unwrap(), &mut vfuel).unwrap();
+    let adaptive =
+        verify_spread::<16, 10, Adaptive>(&early, &propose::<16>(&early).unwrap(), &mut vfuel)
+            .unwrap();
     let adaptive_err = graph.add_spread(adaptive).unwrap_err();
 
     // 3. Cross-sink disclosure collusion check in a multi-output domain.
@@ -88,12 +90,8 @@ fn demo() {
     })
     .unwrap();
     let pr = policy_graph.add_extrema().unwrap();
-    let pf10 = policy_graph
-        .project(pr, Projection::Threshold(10))
-        .unwrap();
-    let pf20 = policy_graph
-        .project(pr, Projection::Threshold(20))
-        .unwrap();
+    let pf10 = policy_graph.project(pr, Projection::Threshold(10)).unwrap();
+    let pf20 = policy_graph.project(pr, Projection::Threshold(20)).unwrap();
     policy_graph.bind_output(pf10, &colluding_yard, 1).unwrap();
     let collusion_err = policy_graph
         .bind_output(pf20, &colluding_yard, 1)
@@ -112,14 +110,21 @@ fn demo() {
     let band_v = owner
         .read_selection(&run.owner_output(o_band).unwrap())
         .unwrap();
-    assert_eq!((min_v, max_v, band_v), (Value::Weight(48), Value::Weight(63), Value::Flag(true)));
+    assert_eq!(
+        (min_v, max_v, band_v),
+        (Value::Weight(48), Value::Weight(63), Value::Flag(true))
+    );
     yard.permit()
         .post_review(&run.review(review_slot).unwrap())
         .unwrap();
 
     // 5. Compare with a single fused SpreadFlag(10) graph (38 fuel vs. 46 shared).
-    let fused10 = verify_spread::<16, 10, Oblivious>(&steps, &propose::<16>(&steps).unwrap(), &mut vfuel).unwrap();
-    let fused100 = verify_spread::<16, 100, Oblivious>(&steps, &propose::<16>(&steps).unwrap(), &mut vfuel).unwrap();
+    let fused10 =
+        verify_spread::<16, 10, Oblivious>(&steps, &propose::<16>(&steps).unwrap(), &mut vfuel)
+            .unwrap();
+    let fused100 =
+        verify_spread::<16, 100, Oblivious>(&steps, &propose::<16>(&steps).unwrap(), &mut vfuel)
+            .unwrap();
     let mut single = batch.contract_graph(&owner, 46).unwrap();
     single.add_spread(fused10).unwrap();
     let double_fused = single.add_spread(fused100).unwrap_err();
@@ -141,7 +146,10 @@ fn demo() {
     assert!(matches!(second_root, GraphError::FuelExceeded { .. }));
     assert!(matches!(second_post, GraphError::QuotaExceeded { .. }));
     assert_eq!(adaptive_err, GraphError::CostMode);
-    assert!(matches!(collusion_err, GraphError::DisclosureExceeded { .. }));
+    assert!(matches!(
+        collusion_err,
+        GraphError::DisclosureExceeded { .. }
+    ));
     assert!(matches!(double_fused, GraphError::FuelExceeded { .. }));
 }
 
