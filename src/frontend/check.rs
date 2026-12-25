@@ -522,7 +522,7 @@ fn frontend_classify_any_observation() {
     let observation = || {
         let a: u16 = kani::any();
         let b: u16 = kani::any();
-        match kani::any::<u8>() % 12 {
+        match kani::any::<u8>() % 13 {
             0 => Observation::Extrema,
             1 => Observation::Sorted,
             2 => Observation::OrderStatistic(a),

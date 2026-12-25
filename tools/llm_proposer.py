@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
@@ -10,6 +12,18 @@ import time
 MAX_REPLY = 8192
 MAX_REQUEST = 34 + MAX_REPLY
 MAX_MENU = 512 * 1024
+
+
+def _terminate_tree(proc):
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
 
 
 def invoke(argv, payload, limit, timeout):
@@ -23,6 +37,7 @@ def invoke(argv, payload, limit, timeout):
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env={},
+        start_new_session=hasattr(os, "killpg"),
     )
     chunks = []
     exceeded = False
@@ -68,18 +83,20 @@ def invoke(argv, payload, limit, timeout):
         reader.start()
         reader.join(max(0.0, deadline - time.monotonic()))
         if reader.is_alive():
-            proc.kill()
+            _terminate_tree(proc)
             proc.wait()
+            reader.join(0.2)
             raise subprocess.TimeoutExpired(argv, timeout)
         if exceeded:
-            proc.kill()
+            _terminate_tree(proc)
             proc.wait()
+            reader.join(0.2)
             raise ValueError("command output exceeds limit")
         if read_error is not None:
             raise read_error
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            proc.kill()
+            _terminate_tree(proc)
             proc.wait()
             raise subprocess.TimeoutExpired(argv, timeout)
         returncode = proc.wait(timeout=remaining)
@@ -87,11 +104,13 @@ def invoke(argv, payload, limit, timeout):
             raise subprocess.CalledProcessError(returncode, argv)
     finally:
         if proc.poll() is None:
-            proc.kill()
+            _terminate_tree(proc)
             try:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 pass
+        reader.join(0.2)
+        writer.join(0.2)
         for pipe in (proc.stdin, proc.stdout):
             if pipe is not None:
                 try:

@@ -86,14 +86,19 @@ class Agents(unittest.TestCase):
         self.assertNotEqual(flood_evolve.returncode, 0, flood_evolve)
         self.assertNotIn("revision 2", flood_evolve.stdout)
 
-        # Model timeout stops cleanly without traceback.
+        # Model timeout stops cleanly without traceback, even if the child
+        # spawns a descendant holding stdout/stdin open.
+        import time
+        t0 = time.monotonic()
         slow = evolve(
             sys.executable, "-I", ADAPTER, "--helper", SEARCH,
             "--model-timeout", "0.2", "--",
-            sys.executable, "-I", "-c", "import time; time.sleep(5)",
+            "/bin/sh", "-c", "sleep 4 & exec sleep 4",
         )
+        elapsed = time.monotonic() - t0
         self.assertNotEqual(slow.returncode, 0, slow)
         self.assertNotIn("revision 2", slow.stdout)
+        self.assertLess(elapsed, 2.0, f"timeout waited on descendant ({elapsed:.2f}s)")
 
         # Malformed helper JSON (null, list, non-dict choice, duplicate id, id=0, bad hex, wrong head)
         # must fail cleanly without a Python traceback.

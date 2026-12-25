@@ -357,7 +357,7 @@ enum OutputOp {
     SumClamped,
 }
 
-// Branchless output descriptor for endpoint-only graphs (<= 8 outputs, no
+// Compact scalar/pair encoding shared by branchless endpoint output descriptors.
 #[inline(always)]
 fn scalar_code(s: Scalar) -> u16 {
     match s {

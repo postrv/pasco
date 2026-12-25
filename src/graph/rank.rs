@@ -5,7 +5,6 @@ use crate::memory::{Arena, clear};
 use crate::proof::{MAX_WIDTH, RunError};
 
 const SORT_WIDTH: usize = 64;
-const SPLIT_SELECT_MIN: usize = 65;
 
 // Public shape only. Preserved for Wasm codegen parity.
 pub(crate) fn use_network(width: usize, interior_ranks: usize) -> bool {
@@ -889,17 +888,7 @@ pub(super) fn select_in(
     if input.len() <= SORT_WIDTH {
         return Sorted::new(input)?.get(rank);
     }
-    if input.len() >= SPLIT_SELECT_MIN {
-        return select_wide_u8(input, arena, rank);
-    }
-    let mut result = 0;
-    for bit in (0..u16::BITS).rev() {
-        let candidate = result | (1u16 << bit);
-        let below: u16 = input.iter().map(|&x| u16::from(x < candidate)).sum();
-        let mask = 0u16.wrapping_sub(u16::from(below <= rank));
-        result |= candidate & mask;
-    }
-    Ok(result)
+    select_wide_u8(input, arena, rank)
 }
 
 #[cfg(test)]

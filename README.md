@@ -106,24 +106,28 @@ Grants separate four independent controls ([DESIGN.md](DESIGN.md#compositional-c
 External proposers speak a length-prefixed binary pipe protocol (`PGQ1`/`PSQ1`) carrying only the public plan, cost, objective, and SHA-256 head digest—never readings, keys, or boards ([docs/proposer.md](docs/proposer.md)). Accepted proofs persist in source-bound `PLB1` Logbooks replayed from scratch on every load ([docs/logbook.md](docs/logbook.md)) and 134-byte hash-chained `NLR3` ledgers. Untrusted graph proposers run as zero-import Wasm guests under Wasmtime fuel and memory caps ([docs/sandbox.md](docs/sandbox.md)), and a menu-only Python adapter lets an LLM pick only among pre-verified candidate IDs ([docs/agents.md](docs/agents.md)).
 
 ### Zero-Dependency Native & Wasm Kernels
-Both the native Rust runtime (inline stack scratch up to 64 wires, or a reusable `Arena` for zero-allocation runs) and the import-free Wasm emitter (fixed 64 KiB memory, SIMD at width ≥ 8, `--scalar` fallback) specialize checked plans from public structure only—fused single-extrema views, recognized endpoint tournaments, and shared odd-even sorting networks ([docs/kernels.md](docs/kernels.md)). Logical fuel and circuit depth govern admission, not wall-clock latency: a backend can compile anchor and evolved graphs to similar native speed.
+Both the native Rust runtime (precompiled execution plans, inline stack storage, 8-wide auto-vectorized sorting networks up to width 64, two-stage oblivious byte-split selection above 64, and a reusable `Arena` for zero-allocation runs) and the import-free Wasm emitter (fixed 64 KiB memory, fused single-pass SIMD reductions, in-register SIMD sorting networks up to width 64, byte-split rank selection above 64, and pure Wasm 1.0 SWAR `--scalar` fallback) specialize checked plans from public structure only ([docs/kernels.md](docs/kernels.md)). Logical fuel and circuit depth govern admission, not wall-clock latency: a backend can compile anchor and evolved graphs to similar native speed.
 
 ## Performance
 
-Paired timings on Apple M1 Max (Rust 1.98.0, Node.js 26.13.0), comparing the [initial release (`6d41d82`)](https://github.com/postrv/pasco/tree/6d41d82) against current optimized backends (`34826a5`) on the **same saved revisions** (median of 3 alternating runs × 7 samples × 500,000 batches; `--iterations 500000`):
+Paired timings on Apple M1 Max (Rust 1.98.0, Node.js 26.13.0), comparing the [initial release (`6d41d82`)](https://github.com/postrv/pasco/tree/6d41d82) and previous release (`34826a5`) against the current build on the **same saved revisions** (median of 3 alternating runs × 7 samples × 500,000 batches; `--iterations 500000`, with identical byte-for-byte Logbooks):
 
-| Example and revision | Backend | `6d41d82` (ns/batch) | `34826a5` (ns/batch) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| Farm scan, r1 | Rust | 107.41 | 43.00 | 2.50× |
-| Farm tournament, r3 | Rust | 242.78 | 41.28 | 5.88× |
-| Farm scan, r1 | Wasm (SIMD) | 32.87 | 18.36 | 1.79× |
-| Farm tournament, r3 | Wasm (SIMD) | 39.32 | 18.79 | 2.09× |
-| Harvest, r3 | Rust | 328.84 | 76.57 | 4.29× |
-| Harvest, r3 | Wasm (SIMD) | 175.24 | 19.64 | 8.92× |
-| Flock fold, r1 | Rust | 79.22 | 6.07 | 13.05× |
-| Flock tree, r3 | Rust | 51.42 | 3.81 | 13.50× |
+| Workload | Backend | `6d41d82` (ns) | `34826a5` (ns) | Current (ns) | Speedup vs. `34826a5` | Speedup vs. `6d41d82` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Farm scan, r1 | Rust | 107.41 | 42.94 | **13.60** | 3.16× | 7.90× |
+| Farm tournament, r3 | Rust | 242.78 | 41.37 | **13.64** | 3.03× | 17.80× |
+| Farm scan, r1 | Wasm (SIMD) | 32.87 | 18.59 | **12.26** | 1.52× | 2.68× |
+| Farm tournament, r3 | Wasm (SIMD) | 39.32 | 18.70 | **12.58** | 1.49× | 3.13× |
+| Harvest, r3 | Rust | 328.84 | 77.19 | **16.31** | 4.73× | 20.16× |
+| Harvest, r3 | Wasm (SIMD) | 175.24 | 19.83 | **13.12** | 1.51× | 13.36× |
+| Flock fold, r1 | Rust | 79.22 | 6.04 | **2.62** | 2.31× | 30.24× |
+| Flock tree, r3 | Rust | 51.42 | 3.81 | **2.62** | 1.45× | 19.63× |
+| `Sorted(64)` | Rust | — | 391.32 | **77.89** | 5.02× | — |
+| `Sorted(64)` | Wasm (SIMD) | 25,293 | 283.64 | **42.82** | 6.62× | 590.68× |
+| `OrderStatistic(4096, 2048)` | Rust | 1,499 | 1,459.35 | **958.60** | 1.52× | 1.56× |
+| `FusedAgg(4096)` | Rust | — | 380.60 | **229.24** | 1.66× | — |
 
-At ~18.8 ns/batch, the evolved farm kernel processes ~53 million batches/s in Wasm. Timing samples never alter admission or grants; see [docs/kernels.md](docs/kernels.md#release-comparison) for methodology, scalar Wasm, and width-64 / width-4096 rank benchmarks.
+On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/batch) and Wasm SIMD reaches ~79 million batches/s (12.6 ns/batch); tagged flock selection reaches ~382 million batches/s (2.6 ns/batch). Timing samples never alter admission or grants; see [docs/kernels.md](docs/kernels.md#release-comparison) for methodology, scalar Wasm timings, and width-64 / width-4096 benchmarks.
 
 ## Explore the Repo
 
@@ -161,14 +165,14 @@ At ~18.8 ns/batch, the evolved farm kernel processes ~53 million batches/s in Wa
 | [`docs/kernels.md`](docs/kernels.md) | Native Rust & Wasm SIMD/scalar execution kernels, ABI exports, and paired release benchmarks |
 | [`docs/sandbox.md`](docs/sandbox.md) | Zero-import WebAssembly proposer guest interface and Wasmtime fuel/memory limits |
 | [`docs/agents.md`](docs/agents.md) | Bounded search proposer (`examples/search_proposer.rs`) and menu-only LLM adapter (`tools/llm_proposer.py`) |
-| [`docs/verification.md`](docs/verification.md) | Test suites (`cargo test --all-targets`, `--doc`), generated fuzz campaigns, and 5 bounded Kani harnesses |
+| [`docs/verification.md`](docs/verification.md) | Test suites (`cargo test --all-targets`, `--doc`), 8 structured fuzz suites, and 10 bounded Kani harnesses |
 
 ## Trust Boundary & Limitations
 
 **Enforced by construction:** Untrusted proposals are bounded byte frames verified against exact output contracts, linear fuel/quota budgets, oblivious cost rules, and per-domain disclosure joins before any state mutation. Guest languages have no I/O or board handles, and `--sandbox` strips all Wasm imports under Wasmtime fuel and memory limits.
 
 **Explicitly outside the model:**
-- **Trusted computing base:** The Rust host, parser, checker, Wasm emitter, Wasmtime/Python runner, and OS are trusted. Differential tests and five bounded Kani harnesses check local properties, not a formal end-to-end compiler proof.
+- **Trusted computing base:** The Rust host, parser, checker, Wasm emitter, Wasmtime/Python runner, and OS are trusted. Differential tests and 10 bounded Kani harnesses check local properties, not a formal end-to-end compiler proof.
 - **Physical timing & side channels:** `cost oblivious` guarantees input-independent logical fuel, not constant-time CPU, branch, or cache execution.
 - **Best-effort memory clearing:** Scratch buffers and `Arena` zero wire data on drop via `std::hint::black_box`; safe Rust cannot guarantee physical erasure against compiler or OS copies.
 - **In-memory authority & quotas:** Batch release bits, noticeboard slots, and owner keys live in process memory for one invocation. Durable external effects require host-side persistence and idempotency keys.

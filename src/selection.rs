@@ -158,8 +158,7 @@ impl FlockSession {
         if let Some(bytes) = saved {
             // Bound total replay verification work even if a crafted source
             // declares an arbitrarily large verify limit.
-            const MAX_REPLAY_VERIFY: usize = 2_000_000;
-            let mut replay_budget = VerifyFuel::new(MAX_REPLAY_VERIFY);
+            let mut replay_budget = VerifyFuel::new(crate::logbook::MAX_REPLAY_VERIFY);
             for (index, entry) in parse(bytes, id)?.into_iter().enumerate() {
                 let bad = "Invalid tagged logbook record.";
                 match entry.header.get(4).copied() {
