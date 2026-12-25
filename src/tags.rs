@@ -46,22 +46,69 @@ impl<const N: usize> TryFrom<&[Sheep; N]> for Flock<N> {
     type Error = &'static str;
 
     fn try_from(input: &[Sheep; N]) -> Result<Self, Self::Error> {
-        if !(1..=crate::proof::MAX_WIDTH).contains(&N) {
-            return Err("unsupported flock width");
-        }
-        let mut sheep = crate::proof::reserved(N).map_err(|_| "cannot reserve flock")?;
-        sheep.extend_from_slice(input);
-        sheep.sort_unstable_by_key(|s| s.tag);
-        if !sheep.is_sorted_by(|a, b| a.tag < b.tag) {
-            crate::memory::clear(&mut sheep);
-            return Err("each sheep must have a unique ear tag");
-        }
         Ok(Self(
-            sheep
+            copy_by_tag(input)?
                 .into_boxed_slice()
                 .try_into()
                 .map_err(|_| "invalid width")?,
         ))
+    }
+}
+
+fn copy_by_tag(input: &[Sheep]) -> Result<Vec<Sheep>, &'static str> {
+    if !(1..=crate::proof::MAX_WIDTH).contains(&input.len()) {
+        return Err("unsupported flock width");
+    }
+    let mut sheep = crate::proof::reserved(input.len()).map_err(|_| "cannot reserve flock")?;
+    sheep.extend_from_slice(input);
+    normalize(sheep)
+}
+
+fn normalize(mut sheep: Vec<Sheep>) -> Result<Vec<Sheep>, &'static str> {
+    if !(1..=crate::proof::MAX_WIDTH).contains(&sheep.len()) {
+        crate::memory::clear(&mut sheep);
+        return Err("unsupported flock width");
+    }
+    sheep.sort_unstable_by_key(|s| s.tag);
+    if !sheep.is_sorted_by(|a, b| a.tag < b.tag) {
+        crate::memory::clear(&mut sheep);
+        return Err("each sheep must have a unique ear tag");
+    }
+    Ok(sheep)
+}
+
+/// A runtime-width flock with the same unique, normalized tags as `Flock<N>`.
+pub struct RuntimeFlock(Vec<Sheep>);
+
+impl TryFrom<Vec<Sheep>> for RuntimeFlock {
+    type Error = &'static str;
+
+    fn try_from(input: Vec<Sheep>) -> Result<Self, Self::Error> {
+        normalize(input).map(Self)
+    }
+}
+
+impl TryFrom<&[Sheep]> for RuntimeFlock {
+    type Error = &'static str;
+
+    fn try_from(input: &[Sheep]) -> Result<Self, Self::Error> {
+        copy_by_tag(input).map(Self)
+    }
+}
+
+impl RuntimeFlock {
+    pub fn width(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn by_tag(&self) -> &[Sheep] {
+        &self.0
+    }
+}
+
+impl Drop for RuntimeFlock {
+    fn drop(&mut self) {
+        crate::memory::clear(&mut self.0);
     }
 }
 

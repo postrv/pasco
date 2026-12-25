@@ -9,11 +9,11 @@ use super::{
 use crate::Fuel;
 use crate::digest::Digest;
 use crate::memory::Arena;
-use crate::proof::wire::{decode_header, encode_upgrade};
+use crate::proof::wire::{decode_header, encode_upgrade_width};
 use crate::proof::{
     CertifiedLemma, Merge, ProofError, RunError, Selection, SelectionContract, VerifyFuel, reserved,
 };
-use crate::tags::Flock;
+use crate::tags::{Flock, RuntimeFlock};
 
 use super::ledger::Ledger;
 pub use super::ledger::{Action, COMPACT_RECORD_BYTES, MAX_RECORDS, ProofLimits, Record};
@@ -38,6 +38,38 @@ pub struct ProofService<C, const N: usize> {
     lemmas: Vec<CertifiedLemma<C>>,
 }
 
+impl<C: SelectionContract> ProofService<C, 0> {
+    /// Compact deployment with a checked runtime width. As in `deploy_compact`,
+    /// the work limit counts merges. Execution also charges one copy per input.
+    pub fn deploy_runtime(
+        width: usize,
+        initial: &[Merge],
+        limit: usize,
+        objective: CostImprovement,
+        limits: ProofLimits,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, Rejected> {
+        Self::deploy_inner(width, initial, limit, objective, limits, false, fuel)
+    }
+
+    pub fn run_runtime(
+        &self,
+        flock: &RuntimeFlock,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        self.state.active().run_runtime(flock, fuel)
+    }
+
+    pub fn run_runtime_in(
+        &self,
+        flock: &RuntimeFlock,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        self.state.active().run_runtime_in(flock, arena, fuel)
+    }
+}
+
 impl<C: SelectionContract, const N: usize> ProofService<C, N> {
     pub fn deploy(
         initial: &[Merge],
@@ -55,7 +87,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         limits: ProofLimits,
         fuel: &mut VerifyFuel,
     ) -> Result<Self, Rejected> {
-        Self::deploy_inner(initial, limit, objective, limits, true, fuel)
+        Self::deploy_inner(N, initial, limit, objective, limits, true, fuel)
     }
 
     /// Deploy with a fixed-size hash-chained hot ledger (`COMPACT_RECORD_BYTES`
@@ -68,10 +100,11 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         limits: ProofLimits,
         fuel: &mut VerifyFuel,
     ) -> Result<Self, Rejected> {
-        Self::deploy_inner(initial, limit, objective, limits, false, fuel)
+        Self::deploy_inner(N, initial, limit, objective, limits, false, fuel)
     }
 
     fn deploy_inner(
+        width: usize,
         initial: &[Merge],
         limit: usize,
         objective: CostImprovement,
@@ -82,7 +115,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         // Invalid owner policy must not spend verification fuel.
         limits.validate(retain_frames)?;
         check_limit(initial.len(), limit)?;
-        let anchor = Selection::verify(initial, fuel).map_err(Rejected::Proof)?;
+        let anchor = Selection::verify_width(width, initial, fuel).map_err(Rejected::Proof)?;
         let mut refused = VecDeque::new();
         refused
             .try_reserve_exact(AUDIT_WINDOW)
@@ -93,7 +126,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
             lemmas: reserved(MAX_LEMMAS).map_err(Rejected::Proof)?,
             refused,
         };
-        let frame = encode_upgrade::<C, N>(0, initial, &[]).map_err(Rejected::Proof)?;
+        let frame = encode_upgrade_width::<C>(width, 0, initial, &[]).map_err(Rejected::Proof)?;
         let record = service.prepare(Action::Deploy, service.cost(), &frame)?;
         service.ledger.push(record);
         Ok(service)
@@ -110,6 +143,20 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
 
     pub fn execution_fuel(&self) -> usize {
         self.state.active().execution_fuel()
+    }
+
+    pub fn width(&self) -> usize {
+        self.state.anchor.width()
+    }
+
+    /// Only the current public schedule, independent of any input records.
+    pub fn program(&self) -> &[Merge] {
+        self.state.active().program()
+    }
+
+    /// IDs for lemma applications are the positions in this append-only list.
+    pub fn lemma_digests(&self) -> impl ExactSizeIterator<Item = Digest> + '_ {
+        self.lemmas.iter().map(CertifiedLemma::digest)
     }
 
     pub fn ledger_bytes(&self) -> usize {
@@ -137,13 +184,31 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         &self.refused
     }
 
+    /// The owner may separately admit a declaration from an external proposer.
+    /// Reject incompatible headers before allocating the schedules.
+    pub fn register_lemma_bytes(
+        &mut self,
+        bytes: &[u8],
+        fuel: &mut VerifyFuel,
+    ) -> Result<u16, Rejected> {
+        let lemma = CertifiedLemma::verify_bounded(
+            bytes,
+            None,
+            self.width(),
+            self.ledger.limits().max_proof_bytes,
+            fuel,
+        )
+        .map_err(Rejected::Proof)?;
+        self.register_lemma(lemma)
+    }
+
     /// Owner-only. IDs are local positions in this observation's immutable
     /// table. Re-registering identical bytes returns the original ID.
     pub fn register_lemma(&mut self, lemma: CertifiedLemma<C>) -> Result<u16, Rejected> {
         if lemma.proof_bytes() > self.ledger.limits().max_proof_bytes {
             return Err(Rejected::Proof(ProofError::TooLarge));
         }
-        if lemma.width() > N {
+        if lemma.width() > self.width() {
             return Err(Rejected::Proof(ProofError::InvalidWidth));
         }
         if let Some(id) = self.lemmas.iter().position(|old| {
@@ -194,7 +259,8 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
     fn install(&mut self, bytes: &[u8], fuel: &mut VerifyFuel) -> Result<(), Rejected> {
         let (candidate, proof) = decode_header(bytes, fuel)
             .map_err(Rejected::Proof)?
-            .selection::<C, N>(
+            .selection::<C>(
+                self.width(),
                 self.revision(),
                 self.state.limit,
                 self.ledger.limits().max_proof_bytes,
@@ -222,9 +288,10 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         fuel: &mut VerifyFuel,
     ) -> Result<ProofMigrationPermit<'_, C, N>, Rejected> {
         check_limit(proposal.len(), self.state.limit)?;
-        let next = Selection::verify(proposal, fuel).map_err(Rejected::Proof)?;
-        let frame =
-            encode_upgrade::<C, N>(self.revision(), proposal, &[]).map_err(Rejected::Proof)?;
+        let next =
+            Selection::verify_width(self.width(), proposal, fuel).map_err(Rejected::Proof)?;
+        let frame = encode_upgrade_width::<C>(self.width(), self.revision(), proposal, &[])
+            .map_err(Rejected::Proof)?;
         let record = self.prepare(Action::Migrate, next.cost(), &frame)?;
         Ok(ProofMigrationPermit {
             service: self,
@@ -245,7 +312,7 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
             return Err(Rejected::NoReplacement);
         }
         let anchor = &self.state.anchor;
-        let frame = encode_upgrade::<C, N>(self.revision(), anchor.program(), &[])
+        let frame = encode_upgrade_width::<C>(self.width(), self.revision(), anchor.program(), &[])
             .map_err(Rejected::Proof)?;
         let record = self.prepare(Action::Rollback, anchor.cost(), &frame)?;
         self.state.replacement = None;

@@ -35,9 +35,12 @@ mod plan;
 pub mod proof;
 pub mod protocol;
 mod search;
+pub mod selection;
+pub mod selection_protocol;
 /// Signalbook is Pasco’s standard theory of observations and projections.
 pub mod signalbook {
     pub use crate::contract::{Observation, Projection, Scalar, Value};
+    pub use crate::tags::{Flock, MinSheepCanonical, MinSheepIndependent, RuntimeFlock};
 }
 
 pub mod spread;

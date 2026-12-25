@@ -480,3 +480,13 @@ The restricted instruction set is what confines proposals.
 
 The [design notes](DESIGN.md) record what the current experiments establish
 and which assumptions a future optimizer must preserve.
+
+## More Signalbook examples
+
+- [Harvest](examples/harvest.pasco) combines named theories, sorted and
+  top-k outputs, threshold counts and saturating sums. Try
+  `cargo run -- run examples/harvest.pasco --batch 1 50 65535 42`.
+- [Lightest](examples/flock.pasco) optimizes tagged selection using a
+  reusable certified lemma. Try `cargo run -- evolve examples/flock.pasco`.
+  The [Signalbook guide](docs/signalbook.md) explains ties, fuel and the
+  precise disclosure limits for each query.

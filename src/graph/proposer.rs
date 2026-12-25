@@ -8,7 +8,7 @@ use crate::contract::Projection::{And, Bucket, Diff, Threshold};
 use crate::proof::spread::{Step, Step::Compare, propose_width as claims};
 use crate::proof::wire::{encode_dynamic_width, spread_threshold};
 use crate::proof::{MAX_WIDTH, ProofError, reserved};
-use GraphNode::{Endpoints, Flag, Project, Scan};
+use GraphNode::{CountAtLeast, Endpoints, Flag, OrderStatistic, Project, Scan, SumClamped};
 use ProofError::InvalidFrame;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,17 +76,7 @@ pub fn propose_width(
     plan.encoded_len(width)?;
     let mut next = plan.clone();
     match strategy {
-        Strategy::Prune => (),
-        Strategy::Share => {
-            let roots = next
-                .nodes
-                .iter()
-                .filter(|n| matches!(n, Scan | Flag { .. }))
-                .count();
-            if roots < 2 {
-                return Ok(None);
-            }
-        }
+        Strategy::Prune | Strategy::Share => (),
         Strategy::Bypass => {
             for node in &mut next.nodes {
                 if let Project {
@@ -156,7 +146,8 @@ fn fuse(width: usize, plan: &mut GraphPlan) -> Result<bool, ProofError> {
 }
 
 // Walk backwards to mark live ancestors, then forwards to renumber them.
-// When sharing, redirect scans and direct flags to one root at position zero.
+// Share scans and direct flags through a single extrema root. Other scan
+// roots can only share when both the operation and parameter are identical.
 fn compact(width: usize, plan: GraphPlan, share: bool) -> Result<GraphPlan, ProofError> {
     let mut live = [false; MAX_NODES];
     for &id in &plan.outputs {
@@ -169,21 +160,36 @@ fn compact(width: usize, plan: GraphPlan, share: bool) -> Result<GraphPlan, Proo
             *live.get_mut(*parent).ok_or(InvalidFrame)? = true;
         }
     }
+    let share_extrema = share
+        && plan
+            .nodes
+            .iter()
+            .zip(live)
+            .filter(|(node, used)| *used && matches!(node, Scan | Flag { .. }))
+            .count()
+            >= 2;
     let mut map = [None; MAX_NODES];
-    let mut nodes = reserved(plan.nodes.len() + usize::from(share))?;
-    if share {
+    let mut nodes = reserved(plan.nodes.len() + usize::from(share_extrema))?;
+    if share_extrema {
         nodes.push(Scan);
     }
     for (i, (node, used)) in plan.nodes.into_iter().zip(live).enumerate() {
         if !used {
             continue;
         }
+        if share
+            && matches!(node, OrderStatistic(_) | CountAtLeast(_) | SumClamped)
+            && let Some(prior) = nodes.iter().position(|existing| existing == &node)
+        {
+            *map.get_mut(i).ok_or(InvalidFrame)? = Some(prior);
+            continue;
+        }
         let node = match node {
-            Scan if share => {
+            Scan if share_extrema => {
                 *map.get_mut(i).ok_or(InvalidFrame)? = Some(0);
                 continue;
             }
-            Flag { frame } if share => Project {
+            Flag { frame } if share_extrema => Project {
                 parent: 0,
                 projection: Threshold(spread_threshold(width, &frame)?),
             },

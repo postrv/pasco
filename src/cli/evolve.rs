@@ -3,9 +3,12 @@
 
 use super::transport::Transport;
 use super::{Session, Storage, batch, execute, load, with_service};
-use pasco::frontend::{CompiledService, RuntimeService};
+use pasco::evolution::{GraphPolicy, Record};
+use pasco::frontend::Program;
 use pasco::proof::VerifyFuel;
 use pasco::protocol::{Decision, Request};
+use pasco::selection::FlockSession;
+use pasco::selection_protocol::REPLY_HEADER;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -91,7 +94,7 @@ impl<'a> Options<'a> {
         Ok(opts)
     }
 
-    fn spawn(&self, max_reply: usize) -> Result<Transport, String> {
+    fn spawn(&self, max_reply: usize, tagged: bool) -> Result<Transport, String> {
         let mut command = match self.command {
             [program, args @ ..] if program != "builtin" => {
                 let mut cmd = Command::new(program);
@@ -100,7 +103,11 @@ impl<'a> Options<'a> {
             }
             _ => {
                 let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-                cmd.arg("proposer");
+                cmd.arg(if tagged {
+                    "selection-proposer"
+                } else {
+                    "proposer"
+                });
                 cmd
             }
         };
@@ -109,43 +116,71 @@ impl<'a> Options<'a> {
     }
 }
 
-pub(super) fn revision(service: &RuntimeService<'_>, charge: usize) {
-    let cost = service.cost();
-    let head = service.head();
+pub(super) fn revision(history: &[Record], charge: usize) -> Result<(), String> {
+    let last = history.last().ok_or("Missing deployment.")?;
     println!(
-        "revision {}  work {}  depth {}  verify {}  head {}",
-        head.revision, cost.work, cost.depth, charge, head.digest
+        "revision {}  work {}  depth {}  verify {}  head {}  {:?}",
+        history.len(),
+        last.cost.work,
+        last.cost.depth,
+        charge,
+        last.digest,
+        last.action
     );
+    Ok(())
+}
+
+enum Live<'s, 'a> {
+    Graph(&'s mut Session<'a>),
+    Flock(&'s mut FlockSession),
+}
+
+impl Live<'_, '_> {
+    fn history(&self) -> &[Record] {
+        match self {
+            Self::Graph(s) => s.service().history(),
+            Self::Flock(s) => s.history(),
+        }
+    }
+    fn request(&self, policy: GraphPolicy, previous: Decision) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Graph(s) => {
+                let service = s.service();
+                Request {
+                    previous,
+                    objective: policy.objective,
+                    cost: service.cost(),
+                    max_verify: policy.max_verify,
+                    max_bytes: policy.limits.max_proof_bytes,
+                    width: s.width(),
+                    head: service.head(),
+                    plan: service
+                        .plan()
+                        .map_err(|e| format!("Cannot export graph: {e:?}"))?,
+                }
+                .encode()
+            }
+            Self::Flock(s) => s.request(previous).and_then(|r| r.encode()),
+        }
+        .map_err(|e| format!("Cannot encode request: {e:?}"))
+    }
 }
 
 fn negotiate(
-    source: &CompiledService,
-    session: &mut Session<'_>,
+    policy: GraphPolicy,
+    mut live: Live<'_, '_>,
     opts: &Options<'_>,
 ) -> Result<(), String> {
-    let policy = source.policy();
     let mut budget = VerifyFuel::new(opts.total);
     let mut previous = Decision::Initial;
     let mut attempts = 0;
-    revision(session.service(), 0);
+    revision(live.history(), 0)?;
     if opts.attempts > 0 && policy.max_verify > 0 && budget.remaining() > 0 {
-        let mut transport = opts.spawn(policy.limits.max_proof_bytes)?;
+        let tagged = matches!(live, Live::Flock(_));
+        let max = policy.limits.max_proof_bytes + if tagged { REPLY_HEADER } else { 0 };
+        let mut transport = opts.spawn(max, tagged)?;
         while attempts < opts.attempts && budget.remaining() > 0 {
-            let service = session.service();
-            let request = Request {
-                previous,
-                objective: policy.objective,
-                cost: service.cost(),
-                max_verify: policy.max_verify,
-                max_bytes: policy.limits.max_proof_bytes,
-                width: source.width(),
-                head: service.head(),
-                plan: service
-                    .plan()
-                    .map_err(|e| format!("Cannot export graph: {e:?}"))?,
-            }
-            .encode()
-            .map_err(|e| format!("Cannot encode request: {e:?}"))?;
+            let request = live.request(policy, previous)?;
             let Some(frame) = transport.exchange(request)? else {
                 transport.finish()?;
                 break;
@@ -154,10 +189,13 @@ fn negotiate(
             let before = budget.remaining();
             // Reborrow on every round so we can publish the new public head.
             // The outer loop enforces the cumulative attempt limit.
-            let result = session.try_upgrade(&mut budget, &frame);
+            let result = match &mut live {
+                Live::Graph(s) => s.try_upgrade(&mut budget, &frame),
+                Live::Flock(s) => s.submit(&mut budget, &frame),
+            };
             let charge = before - budget.remaining();
             previous = if result.is_ok() {
-                revision(session.service(), charge);
+                revision(live.history(), charge)?;
                 Decision::Accepted
             } else {
                 println!("declined  attempt {attempts}  verify {charge}");
@@ -165,13 +203,16 @@ fn negotiate(
             };
         }
     }
-    let service = session.service();
-    if !service.verify_chain() {
+    let valid = match &live {
+        Live::Graph(s) => s.service().verify_chain(),
+        Live::Flock(s) => s.verify_chain(),
+    };
+    if !valid {
         return Err("Revision chain verification failed.".into());
     }
     println!(
         "Verified {} records  attempts {attempts}  verifier units spent {}",
-        service.history().len(),
+        live.history().len(),
         opts.total - budget.remaining()
     );
     if let Some(path) = opts.ledger {
@@ -180,7 +221,7 @@ fn negotiate(
             .write(true)
             .open(path)
             .map_err(|e| format!("Cannot create ledger {}: {e}", path.display()))?;
-        for record in service.history() {
+        for record in live.history() {
             file.write_all(record.canonical_bytes())
                 .map_err(|e| format!("Cannot write ledger: {e}"))?;
         }
@@ -203,6 +244,24 @@ pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
         .as_ref()
         .and_then(Storage::bytes)
         .map(<[u8]>::to_vec);
+    let source = match source {
+        Program::Graph(g) => g,
+        Program::Flock(f) => {
+            let mut session = FlockSession::open(&f, saved.as_deref())?;
+            let input = opts
+                .batch
+                .then(|| super::flock(&["-".to_owned()], f.width()))
+                .transpose()?;
+            negotiate(f.policy(), Live::Flock(&mut session), &opts)?;
+            if let Some(storage) = &mut storage {
+                storage.save(&session.encode()?)?;
+            }
+            if let Some(input) = input {
+                super::select(&f, &session, &input)?;
+            }
+            return Ok(());
+        }
+    };
     let weights = if opts.batch {
         super::preflight(&source, saved.as_deref())?;
         batch(&["-".to_owned()], source.width())?
@@ -214,7 +273,7 @@ pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
         weights,
         saved.as_deref(),
         |session, owner, yard| {
-            negotiate(&source, session, &opts)?;
+            negotiate(source.policy(), Live::Graph(session), &opts)?;
             if let Some(storage) = &mut storage {
                 storage.save(&session.encode()?)?;
             }

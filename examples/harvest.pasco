@@ -1,0 +1,21 @@
+theory Gap(x) from Extrema observe Difference = Diff(x)
+theory Review(x) from Extrema observe SpreadFlag(10) = SpreadFlag(Gap(x), 10)
+
+service Harvest<4> {
+    grant {
+        fuel <= 498
+        cost oblivious
+        domain owner { observe Sorted; quota 0 }
+        domain yard { observe SpreadFlag(10); quota 1 }
+    }
+    graph {
+        emit owner <- Sorted(batch), TopK(batch, 2)
+        emit owner <- CountAtLeast(batch, 50), SumClamped(batch)
+        emit yard <- Review(Extrema(batch))
+    }
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 2000
+    }
+}

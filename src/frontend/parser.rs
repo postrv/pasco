@@ -1,7 +1,11 @@
 //! Bounded, source-spanned syntax for private farm services.
 
+use super::SelectionKind;
 use crate::contract::{CostMode, Observation, Projection, Scalar};
 use crate::evolution::CostImprovement;
+use std::collections::BTreeMap;
+
+mod refinements;
 
 pub const MAX_SOURCE: usize = 64 * 1024;
 const MAX_TOKENS: usize = 4096;
@@ -88,6 +92,7 @@ impl<T> Spanned<T> {
 
 #[derive(Debug)]
 pub(super) struct Source {
+    pub selection: Option<SelectionKind>,
     pub name: Spanned<String>,
     pub width: Spanned<usize>,
     pub fuel: Spanned<usize>,
@@ -123,6 +128,8 @@ pub(super) type Expr = Spanned<ExprKind>;
 pub(super) enum ExprKind {
     Name(String),
     Scan,
+    Root(Observation),
+    Refine(Observation, Vec<Projection>, Box<Expr>),
     Project(Projection, Box<Expr>),
 }
 
@@ -183,6 +190,8 @@ fn lex(source: &str) -> Parsed<Vec<Token<'_>>> {
 }
 
 struct Parser<'a> {
+    theories: BTreeMap<String, (Observation, Vec<Projection>)>,
+    width: usize,
     tokens: std::vec::IntoIter<Token<'a>>,
     eof: Token<'a>,
 }
@@ -190,6 +199,8 @@ struct Parser<'a> {
 pub(super) fn parse(source: &str) -> Parsed<Source> {
     let end = source.len();
     Parser {
+        width: 0,
+        theories: BTreeMap::new(),
         tokens: lex(source)?.into_iter(),
         eof: Token {
             value: "",
@@ -258,10 +269,22 @@ impl<'a> Parser<'a> {
     }
 
     fn service(&mut self) -> Parsed<Source> {
+        while self.eat("theory") {
+            self.theory()?;
+            self.eat(";");
+        }
         self.require("service")?;
         let name = self.name()?;
         self.require("<")?;
+        let tagged = self.eat("Flock");
+        if tagged {
+            self.require("<")?;
+        }
         let width = self.number()?;
+        self.width = width.value;
+        if tagged {
+            self.require(">")?;
+        }
         self.require(">")?;
         self.require("{")?;
 
@@ -285,19 +308,23 @@ impl<'a> Parser<'a> {
         });
         self.eat(";");
         let mut domains = Vec::new();
-        while self.eat("domain") {
-            domains.push(self.domain()?);
-            self.eat(";");
-        }
-        self.require("}")?;
-
-        self.require("graph")?;
-        self.require("{")?;
         let mut statements = Vec::new();
-        while !self.eat("}") {
-            statements.push(self.statement()?);
-            self.eat(";");
-        }
+        let selection = if tagged {
+            Some(self.selection()?)
+        } else {
+            while self.eat("domain") {
+                domains.push(self.domain()?);
+                self.eat(";");
+            }
+            self.require("}")?;
+            self.require("graph")?;
+            self.require("{")?;
+            while !self.eat("}") {
+                statements.push(self.statement()?);
+                self.eat(";");
+            }
+            None
+        };
 
         self.require("evolve")?;
         self.require("{")?;
@@ -344,6 +371,7 @@ impl<'a> Parser<'a> {
             ));
         }
         Ok(Source {
+            selection,
             name,
             width,
             fuel,
@@ -355,11 +383,47 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn domain(&mut self) -> Parsed<Domain> {
-        use Observation::*;
-        let name = self.name()?;
+    // Flocks expose one exact tagged result to the owner only. No yard
+    // capability can be constructed from this grammar.
+    fn selection(&mut self) -> Parsed<SelectionKind> {
+        self.require("domain")?;
+        self.require("owner")?;
         self.require("{")?;
         self.require("observe")?;
+        let t = self.next();
+        let kind = match t.value {
+            "MinSheepCanonical" => SelectionKind::Canonical,
+            "MinSheepIndependent" => SelectionKind::Independent,
+            _ => {
+                return Err(Diagnostic::new(
+                    t.span,
+                    "expected a tagged minimum observation",
+                ));
+            }
+        };
+        self.eat(";");
+        self.require("quota")?;
+        self.require("0")?;
+        self.eat(";");
+        self.require("}")?;
+        self.eat(";");
+        self.require("}")?;
+        self.require("graph")?;
+        self.require("{")?;
+        self.require("emit")?;
+        self.require("owner")?;
+        self.require("<-")?;
+        self.require(t.value)?;
+        self.require("(")?;
+        self.require("batch")?;
+        self.require(")")?;
+        self.eat(";");
+        self.require("}")?;
+        Ok(kind)
+    }
+
+    fn observation(&mut self) -> Parsed<Spanned<Observation>> {
+        use Observation::*;
         let t = self.next();
         let mut span = t.span;
         let value = match t.value {
@@ -367,6 +431,18 @@ impl<'a> Parser<'a> {
             "MinWeight" => MinWeight,
             "MaxWeight" => MaxWeight,
             "Difference" => Difference,
+            "Sorted" => Sorted,
+            "SumClamped" => SumClamped,
+            "OrderStatistic" | "CountAtLeast" => {
+                self.require("(")?;
+                let k = self.weight()?.value;
+                span.end = self.require(")")?.end;
+                if t.value == "OrderStatistic" {
+                    OrderStatistic(k)
+                } else {
+                    CountAtLeast(k)
+                }
+            }
             "SpreadFlag" | "WithinRange" => {
                 self.require("(")?;
                 let k = self.weight()?.value;
@@ -379,7 +455,22 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(Diagnostic::new(t.span, "unknown disclosure observation")),
         };
-        let observe = Spanned { span, value };
+        Ok(Spanned { span, value })
+    }
+
+    fn domain(&mut self) -> Parsed<Domain> {
+        let name = self.name()?;
+        self.require("{")?;
+        self.require("observe")?;
+        let observe = self.observation()?;
+        if let Observation::OrderStatistic(rank) = observe.value
+            && usize::from(rank) >= self.width
+        {
+            return Err(Diagnostic::new(
+                observe.span,
+                "rank must be below the batch width",
+            ));
+        }
         self.eat(";");
         self.require("quota")?;
         let quota = self.number()?;
@@ -396,9 +487,46 @@ impl<'a> Parser<'a> {
         if self.eat("emit") {
             let domain = self.name()?;
             self.require("<-")?;
-            let mut values = vec![self.expr(0)?];
-            while self.eat(",") {
-                values.push(self.expr(0)?);
+            let mut values = Vec::new();
+            loop {
+                let t = self.peek();
+                if matches!(t.value, "Sorted" | "TopK") {
+                    self.next();
+                    self.require("(")?;
+                    self.require("batch")?;
+                    let top = t.value == "TopK";
+                    let n = if top {
+                        self.require(",")?;
+                        self.number()?.value
+                    } else {
+                        self.width
+                    };
+                    let span = Span {
+                        start: t.span.start,
+                        end: self.require(")")?.end,
+                    };
+                    if !(1..=crate::proof::MAX_WIDTH).contains(&self.width)
+                        || !(1..=self.width).contains(&n)
+                        || n > crate::graph::MAX_OUTPUTS
+                    {
+                        return Err(Diagnostic::new(
+                            span,
+                            "expected 1 to 64 ordered outputs within the batch width",
+                        ));
+                    }
+                    for i in 0..n {
+                        let rank = if top { self.width - 1 - i } else { i };
+                        values.push(Spanned {
+                            span,
+                            value: ExprKind::Root(Observation::OrderStatistic(rank as u16)),
+                        });
+                    }
+                } else {
+                    values.push(self.expr(0)?);
+                }
+                if !self.eat(",") {
+                    break;
+                }
             }
             Ok(Stmt::Emit { domain, values })
         } else {
@@ -439,7 +567,33 @@ impl<'a> Parser<'a> {
             span.end = self.require(")")?.end;
             return Ok(Spanned { value: Scan, span });
         }
+        if matches!(op, "OrderStatistic" | "CountAtLeast" | "SumClamped") {
+            self.require("batch")?;
+            let obs = if op == "SumClamped" {
+                Observation::SumClamped
+            } else {
+                self.require(",")?;
+                let k = self.weight()?.value;
+                if op == "OrderStatistic" {
+                    Observation::OrderStatistic(k)
+                } else {
+                    Observation::CountAtLeast(k)
+                }
+            };
+            span.end = self.require(")")?.end;
+            return Ok(Spanned {
+                value: Root(obs),
+                span,
+            });
+        }
         let arg = Box::new(self.expr(depth + 1)?);
+        if let Some((input, steps)) = self.theories.get(op).cloned() {
+            span.end = self.require(")")?.end;
+            return Ok(Spanned {
+                span,
+                value: Refine(input, steps, arg),
+            });
+        }
         let projection = match op {
             "Identity" => Identity,
             "Min" => Min,

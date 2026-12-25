@@ -74,6 +74,9 @@ impl<const N: usize> ContractGraph<N> {
         for node in plan.nodes {
             match node {
                 GraphNode::Scan => next.add_extrema()?,
+                GraphNode::OrderStatistic(rank) => next.add_order_statistic(rank)?,
+                GraphNode::CountAtLeast(k) => next.add_count_at_least(k)?,
+                GraphNode::SumClamped => next.add_sum_clamped()?,
                 GraphNode::Project { parent, projection } => {
                     next.project(NodeId(parent), projection)?
                 }
@@ -118,6 +121,11 @@ impl<const N: usize> ContractGraph<N> {
         for node in &self.nodes {
             nodes.push(match &node.kind {
                 NodeKind::Compute(ComputeKernel::Scan) => GraphNode::Scan,
+                NodeKind::Compute(ComputeKernel::OrderStatistic(rank)) => {
+                    GraphNode::OrderStatistic(*rank)
+                }
+                NodeKind::Compute(ComputeKernel::CountAtLeast(k)) => GraphNode::CountAtLeast(*k),
+                NodeKind::Compute(ComputeKernel::SumClamped) => GraphNode::SumClamped,
                 NodeKind::Compute(ComputeKernel::Endpoints(network)) => {
                     let steps = network.program();
                     nested_bytes = nested_bytes
@@ -227,5 +235,15 @@ fn encode_info(bytes: &mut Vec<u8>, info: InfoClass) {
             bytes.extend(at_least.to_le_bytes());
             bytes.extend(below.to_le_bytes());
         }
+        InfoClass::Sorted => bytes.push(8),
+        InfoClass::OrderStatistic(rank) => {
+            bytes.push(9);
+            bytes.extend(rank.to_le_bytes());
+        }
+        InfoClass::CountAtLeast(k) => {
+            bytes.push(10);
+            bytes.extend(k.to_le_bytes());
+        }
+        InfoClass::SumClamped => bytes.push(11),
     }
 }

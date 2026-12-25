@@ -61,3 +61,10 @@ write files through this protocol. A native child still has OS privileges.
 Keep an independently trusted copy of the last verified head if freshness
 matters. A valid older history or a different valid history can pass replay.
 The digest provides integrity, and carries no signature from an owner.
+
+For tagged selection the source digest also binds the verification cap
+and the selector-specific deployment record. The initial tag-order fold
+is determined by the source and the deployment payload is empty.
+Lemma registration and upgrades store the original NLG1 proofs. Replay
+rebuilds the ordered lemma table through the same metered admission path.
+Rollback leaves that table intact.

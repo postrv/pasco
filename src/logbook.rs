@@ -105,6 +105,7 @@ impl Archive {
 /// An owner-side session. A failed restore drops all partially replayed state.
 pub struct Session<'a> {
     service: RuntimeService<'a>,
+    width: usize,
     archive: Archive,
 }
 
@@ -133,6 +134,7 @@ impl<'a> Session<'a> {
             )
             .map_err(|_| BAD)?;
         let mut session = Self {
+            width: source.width(),
             service,
             archive: Archive {
                 source: source_id,
@@ -176,6 +178,10 @@ impl<'a> Session<'a> {
             return Err(MISMATCH);
         }
         Ok(session)
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     pub fn service(&self) -> &RuntimeService<'a> {

@@ -23,7 +23,7 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
                     [--batch -] [--ledger FILE] [--logbook FILE] [--proposer builtin|COMMAND [ARGS...]]
        pasco verify FILE.pasco --logbook FILE
        pasco rollback FILE.pasco --logbook FILE
-       pasco proposer";
+       pasco proposer | selection-proposer";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
     verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")
@@ -154,6 +154,10 @@ fn cli(args: &[String]) -> Result<(), String> {
             cli::audit(path, book, cmd == "rollback")
         }
         [cmd, path, tail @ ..] if cmd == "evolve" => cli::evolve(path, tail),
+        [cmd] if cmd == "selection-proposer" => {
+            pasco::selection_protocol::serve(std::io::stdin().lock(), std::io::stdout().lock())
+                .map_err(|e| format!("Selection protocol error: {e}"))
+        }
         [cmd] if cmd == "proposer" => {
             pasco::protocol::serve(std::io::stdin().lock(), std::io::stdout().lock())
                 .map_err(|e| format!("Proposer protocol error: {e}"))

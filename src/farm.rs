@@ -293,6 +293,18 @@ impl<const N: usize> PrivateGraph<'_, N> {
         self.graph.add_extrema()
     }
 
+    pub fn add_order_statistic(&mut self, rank: u16) -> Result<NodeId, GraphError> {
+        self.graph.add_order_statistic(rank)
+    }
+
+    pub fn add_count_at_least(&mut self, threshold: u16) -> Result<NodeId, GraphError> {
+        self.graph.add_count_at_least(threshold)
+    }
+
+    pub fn add_sum_clamped(&mut self) -> Result<NodeId, GraphError> {
+        self.graph.add_sum_clamped()
+    }
+
     pub fn add_endpoints(
         &mut self,
         network: crate::proof::spread::Endpoints<N>,

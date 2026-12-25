@@ -71,3 +71,70 @@ The local CLI acts as the owner and creates an in-memory board for one
 invocation. It displays private views to that owner. Only the approved flag
 can reach the board. Use `--batch -` to read weights from standard input
 when the values should stay out of command arguments and shell history.
+
+## More observations
+
+[Harvest](../examples/harvest.pasco) illustrates ordered slots and bounded
+aggregates. The owner must have a ceiling that covers the combined outputs.
+A quota never overrides a disclosure limit.
+
+| Expression | Meaning | Worst-case fuel |
+| --- | --- | ---: |
+| `OrderStatistic(batch, i)` | Weight at zero-based ascending index i, counting duplicates | 16 × (N + 1) |
+| `Sorted(batch)` | Emit all N ranks in ascending order | N rank queries |
+| `TopK(batch, k)` | Emit the largest k weights in descending order, including ties | k rank queries |
+| `CountAtLeast(batch, k)` | Number of weights greater than or equal to k | N |
+| `SumClamped(batch)` | Sum the weights, saturating at 65,535 | N |
+
+Use `Sorted` and `TopK` directly in an `emit` list. Each position becomes
+an ordinary output slot. The graph still has limits of 64 nodes and 64
+slots. A single rank query works up to width 4,096. Each bit decision
+uses a full pass, so ties and large weights have the same charge. Sharing
+identical queries can save work while preserving order and multiplicity.
+
+In the disclosure lattice, `Sorted` is the new top. The existing extrema
+lattice is intact below it. Each rank, each count threshold and the
+saturating sum is a distinct atom. Equal atoms share a ceiling. Distinct
+aggregate atoms, or an aggregate and any nonempty extrema observation,
+join to `Sorted`. These are exact joins in this conservative policy model.
+It makes no assumption that an observer could actually reconstruct all
+weights from two counts. The existing yard rule still requires the exact
+approved threshold and polarity.
+
+## Named refinements
+
+```pasco
+theory Gap(x) from Extrema observe Difference = Diff(x)
+theory Review(x) from Extrema observe SpreadFlag(10) = SpreadFlag(Gap(x), 10)
+```
+
+Declare theories before the service. Each one derives its result solely
+from its parameter, projections and earlier theories. The compiler checks
+the exact input observation, the derived disclosure against the declared
+ceiling and a 32-step expansion bound, even for unused declarations.
+Each call lowers to ordinary nodes. A theory cannot read a fresh batch,
+raise fuel or quotas, add a destination, or conceal its actual observation.
+
+## Tagged selection
+
+[Lightest](../examples/flock.pasco) takes a `Flock<16>` of unique
+`tag:kg` pairs. Both fields are unsigned 16-bit integers. The owner may
+request exactly one tag and has no external release. Tags are normalized
+into ascending order before execution. `MinSheepCanonical` chooses the
+least tag among tied minima. `MinSheepIndependent` promises a stable
+choice independent of heavier sheep. The initial schedule chooses the
+least tag in either case. Upgrades preserve that exact choice.
+
+```sh
+cargo run -- evolve examples/flock.pasco --logbook flock.logbook
+cargo run -- run examples/flock.pasco --logbook flock.logbook --batch 9:41 2:41 3:45 4:50 5:55 6:60 7:62 8:65 1:52 10:49 11:48 12:51 13:62 14:56 15:59 16:66
+```
+
+The built-in proposer registers a [checked lemma](../src/proof/replay.rs)
+for reassociating the left fold, then applies its local ID. The example
+chooses tag 2. Depth falls from 15 to 4. Both schedules use 15 merges and
+charge another 16 units to copy the input. Registration consumes verification
+fuel and a ledger record. Rollback restores the anchor schedule and keeps
+the verified lemma table for reuse. `frontend::compile_program` selects
+a graph or a flock. Rust callers use `selection::FlockSession` to check
+proposals and run tagged inputs.

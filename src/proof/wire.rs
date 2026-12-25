@@ -82,7 +82,17 @@ pub fn encode_upgrade<C: SelectionContract, const N: usize>(
     candidate: &[Merge],
     proof: &[Rewrite],
 ) -> Result<Vec<u8>, ProofError> {
-    encode_reduction::<C, N>(revision, None, candidate, proof)
+    encode_upgrade_width::<C>(N, revision, candidate, proof)
+}
+
+/// Encode a proposal for a selection whose width comes from a public snapshot.
+pub fn encode_upgrade_width<C: SelectionContract>(
+    width: usize,
+    revision: u64,
+    candidate: &[Merge],
+    proof: &[Rewrite],
+) -> Result<Vec<u8>, ProofError> {
+    encode_reduction::<C>(width, revision, None, candidate, proof)
 }
 
 /// Declare a reusable reduction using only primitive rewrites.
@@ -91,10 +101,21 @@ pub fn encode_lemma<C: SelectionContract, const N: usize>(
     after: &[Merge],
     proof: &[Rewrite],
 ) -> Result<Vec<u8>, ProofError> {
-    encode_reduction::<C, N>(0, Some(before), after, proof)
+    encode_lemma_width::<C>(N, before, after, proof)
 }
 
-fn encode_reduction<C: SelectionContract, const N: usize>(
+/// Encode a local declaration. Its width can be smaller than the service's.
+pub fn encode_lemma_width<C: SelectionContract>(
+    width: usize,
+    before: &[Merge],
+    after: &[Merge],
+    proof: &[Rewrite],
+) -> Result<Vec<u8>, ProofError> {
+    encode_reduction::<C>(width, 0, Some(before), after, proof)
+}
+
+fn encode_reduction<C: SelectionContract>(
+    width: usize,
     revision: u64,
     before: Option<&[Merge]>,
     after: &[Merge],
@@ -102,7 +123,7 @@ fn encode_reduction<C: SelectionContract, const N: usize>(
 ) -> Result<Vec<u8>, ProofError> {
     use Rewrite::*;
     let first = before.unwrap_or_default();
-    check_limits(N, first.len().max(after.len()), proof.len())?;
+    check_limits(width, first.len().max(after.len()), proof.len())?;
     let calls = proof
         .iter()
         .filter(|rule| matches!(rule, ApplyLemma { .. }))
@@ -115,7 +136,7 @@ fn encode_reduction<C: SelectionContract, const N: usize>(
     let payload = extra + after.len() * 4 + proof.len() * 3;
     let mut out = header(
         kind,
-        N,
+        width,
         C::OBSERVATION,
         revision,
         after.len(),
@@ -146,6 +167,48 @@ fn encode_reduction<C: SelectionContract, const N: usize>(
         }
     }
     Ok(out)
+}
+
+/// Public data only. A snapshot cannot stand in for a verified selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionSnapshot {
+    pub width: usize,
+    pub observation: u16,
+    pub revision: u64,
+    pub program: Vec<Merge>,
+}
+
+/// Read a proof-free NLG1 schedule for a proposer. Check syntax and wire
+/// bounds without trusting its claimed observation or executing the program.
+pub fn decode_selection_snapshot(bytes: &[u8]) -> Result<SelectionSnapshot, ProofError> {
+    use super::{MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight};
+    let mut fuel = VerifyFuel::new(1 + MAX_FRAME);
+    let header = decode_header(bytes, &mut fuel)?;
+    if header.kind != SELECT
+        || header.count != 0
+        || !matches!(
+            header.parameter,
+            MinWeight::OBSERVATION
+                | MinSheepCanonical::OBSERVATION
+                | MinSheepIndependent::OBSERVATION
+                | MinSheepAny::OBSERVATION
+        )
+    {
+        return Err(InvalidFrame);
+    }
+    let width = header.width;
+    let observation = header.parameter;
+    let revision = header.revision;
+    let program = header.reduction(&mut fuel)?.after;
+    if program.iter().any(|&Merge(i, j)| i >= width || j >= width) {
+        return Err(ProofError::InvalidWire);
+    }
+    Ok(SelectionSnapshot {
+        width,
+        observation,
+        revision,
+        program,
+    })
 }
 
 pub fn encode_spread<const N: usize, const K: u16>(
@@ -286,14 +349,15 @@ impl Header<'_> {
         Ok(())
     }
 
-    pub(crate) fn selection<C: SelectionContract, const N: usize>(
+    pub(crate) fn selection<C: SelectionContract>(
         self,
+        width: usize,
         revision: u64,
         limit: usize,
         max_proof_bytes: usize,
         fuel: &mut VerifyFuel,
     ) -> Result<(Vec<Merge>, Vec<Rewrite>), Rejected> {
-        self.require(SELECT, N, C::OBSERVATION)
+        self.require(SELECT, width, C::OBSERVATION)
             .map_err(Rejected::Proof)?;
         if self.revision != revision {
             return Err(Rejected::Proof(ProofError::StaleRevision));
@@ -318,12 +382,22 @@ impl Header<'_> {
         Ok((after, proof))
     }
 
-    pub(super) fn lemma<C: SelectionContract, const W: usize>(
+    pub(super) fn lemma<C: SelectionContract>(
         self,
+        expected: Option<usize>,
+        max_width: usize,
+        max_proof_bytes: usize,
         fuel: &mut VerifyFuel,
-    ) -> Result<Reduction, ProofError> {
-        self.require(LEMMA, W, C::OBSERVATION)?;
-        self.reduction(fuel)
+    ) -> Result<(usize, Reduction), ProofError> {
+        self.require(LEMMA, expected.unwrap_or(self.width), C::OBSERVATION)?;
+        if self.width > max_width {
+            return Err(ProofError::InvalidWidth);
+        }
+        // Lemmas contain only primitive, three-byte rewrites.
+        if self.count * 3 > max_proof_bytes {
+            return Err(ProofError::TooLarge);
+        }
+        Ok((self.width, self.reduction(fuel)?))
     }
 
     fn reduction(self, fuel: &mut VerifyFuel) -> Result<Reduction, ProofError> {
@@ -632,7 +706,7 @@ mod tests {
             let mut fuel = VerifyFuel::new(1 + HEADER);
             let header = decode_header(&bytes, &mut fuel).unwrap();
             assert_eq!(
-                header.selection::<MinWeight, 2>(revision, limit, cap, &mut fuel),
+                header.selection::<MinWeight>(2, revision, limit, cap, &mut fuel),
                 Err(reason)
             );
             assert_eq!(fuel.remaining(), 0);
@@ -641,7 +715,7 @@ mod tests {
         let header = decode_header(&bytes, &mut fuel).unwrap();
         assert_eq!(
             header
-                .selection::<MinWeight, 2>(7, 1, 7, &mut fuel)
+                .selection::<MinWeight>(2, 7, 1, 7, &mut fuel)
                 .unwrap(),
             (target.to_vec(), vec![APPLY])
         );

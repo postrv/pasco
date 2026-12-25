@@ -32,21 +32,49 @@ impl<C: SelectionContract> CertifiedLemma<C> {
     /// Both sides reduce all W live inputs to wire zero. Replaying without
     /// a library means a declaration can use primitive rules only.
     pub fn verify<const W: usize>(bytes: &[u8], fuel: &mut VerifyFuel) -> Result<Self, ProofError> {
-        let Reduction {
-            before,
-            after,
-            proof,
-        } = decode_header(bytes, fuel)?.lemma::<C, W>(fuel)?;
+        Self::verify_width(W, bytes, fuel)
+    }
+
+    /// Check the exact width supplied by a host, independently of the claim in the frame.
+    pub fn verify_width(
+        width: usize,
+        bytes: &[u8],
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        Self::verify_bounded(
+            bytes,
+            Some(width),
+            super::MAX_WIDTH,
+            super::wire::MAX_FRAME,
+            fuel,
+        )
+    }
+
+    pub(crate) fn verify_bounded(
+        bytes: &[u8],
+        expected: Option<usize>,
+        max_width: usize,
+        max_proof_bytes: usize,
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        let (
+            width,
+            Reduction {
+                before,
+                after,
+                proof,
+            },
+        ) = decode_header(bytes, fuel)?.lemma::<C>(expected, max_width, max_proof_bytes, fuel)?;
         if before.is_empty() || after.len() > before.len() {
             return Err(BadCertificate);
         }
-        let source = Selection::<C, W>::verify(&before, fuel)?;
+        let source = Selection::<C, 0>::verify_width(width, &before, fuel)?;
         source.check_upgrade(&after, &proof, fuel)?;
         let mut copy = reserved(bytes.len())?;
         copy.extend_from_slice(bytes);
         let digest = sha256(&copy);
         Ok(Self {
-            width: W,
+            width,
             before,
             after,
             bytes: copy,
@@ -75,15 +103,16 @@ impl<C: SelectionContract> CertifiedLemma<C> {
 
     // Uniform translation preserves operand order, equality and the
     // lower-index destination. Both patterns retire the same wires.
-    fn apply<const N: usize>(
+    fn apply(
         &self,
+        width: usize,
         slots: &mut Slots,
         slot: usize,
         offset: usize,
         fuel: &mut VerifyFuel,
     ) -> Result<(), ProofError> {
         fuel.reserve(&[self.before.len()])?;
-        if offset.checked_add(self.width).is_none_or(|end| end > N) {
+        if offset.checked_add(self.width).is_none_or(|end| end > width) {
             return Err(ProofError::InvalidWire);
         }
         let translate = |&Merge(a, b): &Merge| Merge(a + offset, b + offset);
@@ -173,7 +202,8 @@ impl Slots {
     }
 }
 
-pub(super) fn check<C: SelectionContract, const N: usize>(
+pub(super) fn check<C: SelectionContract>(
+    width: usize,
     source: &[Merge],
     candidate: &[Merge],
     proof: &[Rewrite],
@@ -193,7 +223,7 @@ pub(super) fn check<C: SelectionContract, const N: usize>(
             let lemma = lemmas
                 .get(usize::from(id))
                 .ok_or(ProofError::UnknownLemma)?;
-            lemma.apply::<N>(&mut slots, slot, offset, fuel)?;
+            lemma.apply(width, &mut slots, slot, offset, fuel)?;
         } else {
             slots.primitive::<C>(rule)?;
         }

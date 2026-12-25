@@ -113,3 +113,21 @@ local account’s operating-system privileges. Only run executables you trust
 on that account or supply your own isolated launcher. The host limits
 protocol traffic and verification work. It does not impose a system-wide
 CPU, memory, filesystem or network sandbox.
+
+## Tagged selection
+
+For a `Flock<N>` service, the host launches `pasco selection-proposer`
+by default. The same transport carries [PSQ1 requests](../src/selection_protocol.rs).
+The first 34 bytes use the graph request layout with magic `PSQ1`, work
+measured in merges and the byte limit applying to the inner NLG1 proof.
+Then come the revision (u64), head digest (32 bytes), lemma count (u8),
+one 32-byte digest per local ID in order and a proof-free NLG1 selection
+snapshot. These carry neither tags nor readings.
+
+The reply is `PSR1`, the same revision and digest, a kind byte and a
+complete [NLG1 proof](../src/proof/wire.rs). Kind 3 proposes a primitive
+lemma and kind 1 proposes a replacement using primitive steps or registered
+IDs. Zero length ends the session. The host charges ingress and the
+45-byte envelope, checks the head, then meters the inner proof. The
+host independently checks the observation, candidate, cost and primitive
+derivation before any change. Duplicates cannot advance the revision.

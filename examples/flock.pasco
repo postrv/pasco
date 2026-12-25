@@ -1,0 +1,15 @@
+service Lightest<Flock<16>> {
+    grant {
+        fuel <= 31
+        cost oblivious
+        domain owner { observe MinSheepCanonical; quota 0 }
+    }
+    graph {
+        emit owner <- MinSheepCanonical(batch)
+    }
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 2000
+    }
+}

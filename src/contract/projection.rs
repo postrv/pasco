@@ -5,13 +5,22 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Observation {
     Extrema,
+    /// A disclosure ceiling for a whole multiset. Each emitted rank is
+    /// represented separately by an OrderStatistic node.
+    Sorted,
+    OrderStatistic(u16),
+    CountAtLeast(u16),
+    SumClamped,
     MinWeight,
     MaxWeight,
     Difference,
     SpreadFlag(u16),
     WithinRange(u16),
     SpreadBucket(u16),
-    SpreadBand { at_least: u16, below: u16 },
+    SpreadBand {
+        at_least: u16,
+        below: u16,
+    },
     Pair(Scalar, Scalar),
 }
 
@@ -45,6 +54,8 @@ impl Scalar {
 pub enum Value {
     Extrema(u16, u16),
     Weight(u16),
+    Count(u16),
+    Sum(u16),
     Difference(u16),
     Flag(bool),
     Bucket(u16),
@@ -56,7 +67,9 @@ impl Value {
         use Observation as O;
         match (self, observation) {
             (Self::Extrema(lo, hi), O::Extrema) => lo <= hi,
-            (Self::Weight(_), O::MinWeight | O::MaxWeight)
+            (Self::Weight(_), O::MinWeight | O::MaxWeight | O::OrderStatistic(_))
+            | (Self::Count(_), O::CountAtLeast(_))
+            | (Self::Sum(_), O::SumClamped)
             | (Self::Difference(_), O::Difference)
             | (Self::Flag(_), O::SpreadFlag(_) | O::WithinRange(_) | O::SpreadBand { .. })
             | (Self::Bucket(_), O::SpreadBucket(_))
@@ -96,6 +109,7 @@ impl Projection {
     pub fn output(self, parent: Observation) -> Option<Observation> {
         use Observation as O;
         match (self, parent) {
+            (_, O::Sorted) => None,
             (_, O::SpreadBucket(0)) => None,
             (_, O::SpreadBand { at_least, below }) if at_least >= below => None,
             (Self::Identity, obs) => Some(obs),

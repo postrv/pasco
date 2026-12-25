@@ -3,7 +3,7 @@
 
 use super::parser::{Domain as Declaration, Expr, ExprKind, Source, Spanned, Stmt};
 use super::{CompiledService, Diagnostic, Domain, LocatedNode, Output, Role, Span};
-use crate::contract::{CostMode, Observation, extrema_fuel};
+use crate::contract::{CostMode, Observation, Projection};
 use crate::evolution::{Cost, GraphPolicy};
 use crate::graph::{InfoClass, MAX_NODES, MAX_OUTPUTS, wire::GraphNode};
 use crate::proof::MAX_WIDTH;
@@ -188,67 +188,109 @@ impl<'a> Graph<'a> {
                         format!("forward reference or cycle involving '{name}'"),
                     )
                     .related(*definition, "definition must be complete before use"),
-                    None if name == "batch" => {
-                        Diagnostic::new(span, "batch can only be read by Extrema(batch)")
-                    }
+                    None if name == "batch" => Diagnostic::new(
+                        span,
+                        "batch requires a Signalbook root such as Extrema(batch)",
+                    ),
                     None => Diagnostic::new(span, format!("unknown name '{name}'")),
                 };
                 self.errors.report(diagnostic);
                 return None;
             }
-            ExprKind::Scan => (
-                GraphNode::Scan,
-                Observation::Extrema,
-                self.width.saturating_sub(1),
-            ),
-            ExprKind::Project(projection, parent) => {
-                let source = self.expression(parent)?;
-                let Some(obs) = projection.output(source.obs) else {
+            ExprKind::Scan | ExprKind::Root(_) => {
+                let (node, obs) = match expr.value {
+                    ExprKind::Scan => (GraphNode::Scan, Observation::Extrema),
+                    ExprKind::Root(obs @ Observation::OrderStatistic(k)) => {
+                        (GraphNode::OrderStatistic(k), obs)
+                    }
+                    ExprKind::Root(obs @ Observation::CountAtLeast(k)) => {
+                        (GraphNode::CountAtLeast(k), obs)
+                    }
+                    ExprKind::Root(Observation::SumClamped) => {
+                        (GraphNode::SumClamped, Observation::SumClamped)
+                    }
+                    _ => return None,
+                };
+                let Some(cost) = crate::graph::root_cost(self.width, obs) else {
+                    self.errors
+                        .report(Diagnostic::new(span, "invalid rank or batch width"));
+                    return None;
+                };
+                self.cost.work += cost.work;
+                if self.cost.work > self.fuel.value {
                     self.errors.report(
                         Diagnostic::new(
                             span,
-                            format!("{projection:?} cannot read {:?}", source.obs),
+                            format!(
+                                "{obs:?} needs {} fuel ({} total), exceeding the grant of {}",
+                                cost.work, self.cost.work, self.fuel.value
+                            ),
                         )
-                        .related(
-                            parent.span,
-                            format!("this expression yields {:?}", source.obs),
-                        ),
+                        .related(self.fuel.span, "fuel limit declared here"),
                     );
+                }
+                (node, obs, cost.depth)
+            }
+            ExprKind::Project(projection, parent) => {
+                let source = self.expression(parent)?;
+                return self.project(source, *projection, span, parent.span);
+            }
+            ExprKind::Refine(input, steps, parent) => {
+                let mut source = self.expression(parent)?;
+                if *input != source.obs {
+                    self.errors.report(Diagnostic::new(
+                        span,
+                        format!("theory expects {input:?}, found {:?}", source.obs),
+                    ));
                     return None;
-                };
-                (
-                    GraphNode::Project {
-                        parent: source.node,
-                        projection: *projection,
-                    },
-                    obs,
-                    source.depth + 1,
-                )
+                }
+                for &op in steps {
+                    source = self.project(source, op, span, parent.span)?;
+                }
+                return Some(source);
             }
         };
+        self.push(node, obs, depth, span)
+    }
+
+    fn project(
+        &mut self,
+        source: TypedNode,
+        projection: Projection,
+        span: Span,
+        parent: Span,
+    ) -> Option<TypedNode> {
+        let Some(obs) = projection.output(source.obs) else {
+            self.errors.report(
+                Diagnostic::new(span, format!("{projection:?} cannot read {:?}", source.obs))
+                    .related(parent, format!("this expression yields {:?}", source.obs)),
+            );
+            return None;
+        };
+        self.push(
+            GraphNode::Project {
+                parent: source.node,
+                projection,
+            },
+            obs,
+            source.depth + 1,
+            span,
+        )
+    }
+
+    fn push(
+        &mut self,
+        node: GraphNode,
+        obs: Observation,
+        depth: usize,
+        span: Span,
+    ) -> Option<TypedNode> {
         if self.nodes.len() >= MAX_NODES {
             self.errors.report(Diagnostic::new(
                 span,
                 format!("graph exceeds {MAX_NODES} nodes"),
             ));
             return None;
-        }
-        // Width and node count bound the total by MAX_NODES * extrema_fuel(MAX_WIDTH).
-        if matches!(node, GraphNode::Scan) {
-            let charge = extrema_fuel(self.width);
-            self.cost.work += charge;
-            if self.cost.work > self.fuel.value {
-                self.errors.report(
-                    Diagnostic::new(
-                        span,
-                        format!(
-                            "Extrema needs {charge} fuel ({} total), exceeding the grant of {}",
-                            self.cost.work, self.fuel.value
-                        ),
-                    )
-                    .related(self.fuel.span, "fuel limit declared here"),
-                );
-            }
         }
         self.cost.depth = self.cost.depth.max(depth);
         let index = self.nodes.len();

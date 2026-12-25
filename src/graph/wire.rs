@@ -30,6 +30,9 @@ pub struct GraphPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphNode {
     Scan,
+    OrderStatistic(u16),
+    CountAtLeast(u16),
+    SumClamped,
     Project {
         parent: usize,
         projection: Projection,
@@ -96,6 +99,13 @@ fn check_pair(i: usize, j: usize, width: usize) -> Result<(), ProofError> {
     Ok(())
 }
 
+fn check_rank(rank: u16, width: usize) -> Result<(), ProofError> {
+    if usize::from(rank) >= width {
+        return Err(InvalidFrame);
+    }
+    Ok(())
+}
+
 impl GraphPlan {
     // Use the same encoding for sizing and writing. A frame fits in one
     // fallibly reserved buffer, even with multiple embedded networks.
@@ -104,6 +114,16 @@ impl GraphPlan {
         for (i, node) in self.nodes.iter().enumerate() {
             match node {
                 GraphNode::Scan => emit(&[0]),
+                GraphNode::OrderStatistic(rank) => {
+                    check_rank(*rank, width)?;
+                    emit(&[4]);
+                    emit(&rank.to_le_bytes());
+                }
+                GraphNode::CountAtLeast(k) => {
+                    emit(&[5]);
+                    emit(&k.to_le_bytes());
+                }
+                GraphNode::SumClamped => emit(&[6]),
                 GraphNode::Project { parent, projection } => {
                     emit(&[1, index(*parent, i)?]);
                     check_literal(*projection)?;
@@ -305,6 +325,13 @@ fn parse_body(
                 }
                 GraphNode::Endpoints { program, claims }
             }
+            4 => {
+                let rank = u16::from_le_bytes(take(&mut bytes)?);
+                check_rank(rank, width)?;
+                GraphNode::OrderStatistic(rank)
+            }
+            5 => GraphNode::CountAtLeast(u16::from_le_bytes(take(&mut bytes)?)),
+            6 => GraphNode::SumClamped,
             _ => return Err(InvalidFrame),
         };
         if let Some(target) = &mut plan {
@@ -538,7 +565,7 @@ mod tests {
     #[test]
     fn invalid_body_never_charges_graph_construction() {
         let bytes = example().encode::<16>(HEAD).unwrap();
-        for (offset, value) in [(0, 4), (2, 1), (3, 11), (14, 25), (26, 6)] {
+        for (offset, value) in [(0, 255), (2, 1), (3, 11), (14, 25), (26, 6)] {
             let mut bad = bytes.clone();
             bad[HEADER + offset] = value;
             let mut fuel = VerifyFuel::new(1 + bad.len());

@@ -6,7 +6,8 @@ use std::marker::PhantomData;
 use crate::evolution::Cost;
 use crate::memory::{Arena, Scratch};
 use crate::tags::{
-    Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, Sheep,
+    Contract, Flock, MinSheepAny, MinSheepCanonical, MinSheepIndependent, MinWeight, RuntimeFlock,
+    Sheep,
 };
 use crate::{Fuel, OutOfFuel};
 
@@ -146,6 +147,7 @@ impl SelectionContract for MinSheepAny {
 
 #[derive(Debug)]
 pub struct Selection<C, const N: usize> {
+    width: usize,
     program: Vec<Merge>,
     depth: usize,
     contract: PhantomData<C>,
@@ -155,21 +157,29 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
     /// First deployment or owner migration. Each live wire represents a
     /// disjoint set of leaves. One final wire proves complete coverage.
     pub fn verify(program: &[Merge], fuel: &mut VerifyFuel) -> Result<Self, ProofError> {
-        if !(1..=MAX_WIDTH).contains(&N) {
-            return Err(ProofError::InvalidWidth);
-        }
+        Self::verify_width(N, program, fuel)
+    }
+
+    /// The const marker zero accepts a runtime width. Every other marker
+    /// must match the supplied width exactly. Wire counts are always positive.
+    pub fn verify_width(
+        width: usize,
+        program: &[Merge],
+        fuel: &mut VerifyFuel,
+    ) -> Result<Self, ProofError> {
+        spread::check_width::<N>(width)?;
         if program.len() > MAX_STEPS {
             return Err(ProofError::TooLarge);
         }
-        fuel.reserve(&[N, program.len()])?;
-        Self::validate(program)
+        fuel.reserve(&[width, program.len()])?;
+        Self::validate(width, program)
     }
 
-    fn validate(program: &[Merge]) -> Result<Self, ProofError> {
+    fn validate(width: usize, program: &[Merge]) -> Result<Self, ProofError> {
         // Store (greatest tag rank, depth). The least rank is the live index.
-        let mut live = reserved(N)?;
-        live.extend((0..N).map(|rank| Some((rank, 0usize))));
-        let mut roots = N;
+        let mut live = reserved(width)?;
+        live.extend((0..width).map(|rank| Some((rank, 0usize))));
+        let mut roots = width;
         for &Merge(a, b) in program {
             let (Some(&Some((last_a, da))), Some(&Some((last_b, db)))) = (live.get(a), live.get(b))
             else {
@@ -191,6 +201,7 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         let mut checked = reserved(program.len())?;
         checked.extend_from_slice(program);
         Ok(Self {
+            width,
             program: checked,
             depth: live
                 .first()
@@ -212,17 +223,19 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
     /// One unit per copied record plus one per merge. Both terms are capped
     /// at verification, so the total fits in usize.
     pub fn execution_fuel(&self) -> usize {
-        N + self.program.len()
+        self.width + self.program.len()
     }
 
-    pub(crate) fn program(&self) -> &[Merge] {
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn program(&self) -> &[Merge] {
         &self.program
     }
 
     pub fn run(&self, input: &Flock<N>, fuel: &mut Fuel) -> Result<C::Output, RunError> {
-        fuel.reserve(self.execution_fuel())?;
-        let mut wires = Scratch::copy_from(input.by_tag())?;
-        self.execute_on(&mut wires)
+        self.run_sorted(input.by_tag(), None, fuel)
     }
 
     /// Execute using a reusable host-owned arena without touching the global
@@ -233,12 +246,29 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         arena: &mut Arena,
         fuel: &mut Fuel,
     ) -> Result<C::Output, RunError> {
-        if arena.capacity() < N {
+        self.run_sorted(input.by_tag(), Some(arena), fuel)
+    }
+
+    fn run_sorted(
+        &self,
+        input: &[Sheep],
+        arena: Option<&mut Arena>,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        if input.len() != self.width {
+            return Err(RunError::InvalidProgram);
+        }
+        if arena
+            .as_ref()
+            .is_some_and(|buf| buf.capacity() < self.width)
+        {
             return Err(RunError::AllocationFailed);
         }
         fuel.reserve(self.execution_fuel())?;
-        let mut wires = arena.borrow_sheep(input.by_tag())?;
-        self.execute_on(&mut wires)
+        match arena {
+            Some(buf) => self.execute_on(&mut buf.borrow_sheep(input)?),
+            None => self.execute_on(&mut Scratch::copy_from(input)?),
+        }
     }
 
     fn execute_on(&self, wires: &mut [Sheep]) -> Result<C::Output, RunError> {
@@ -275,8 +305,27 @@ impl<C: SelectionContract, const N: usize> Selection<C, N> {
         if candidate.len() > MAX_STEPS || proof.len() > MAX_REWRITES {
             return Err(ProofError::TooLarge);
         }
-        fuel.reserve(&[N, self.program.len(), candidate.len(), proof.len()])?;
-        replay::check::<C, N>(&self.program, candidate, proof, lemmas, fuel)?;
-        Self::validate(candidate)
+        fuel.reserve(&[self.width, self.program.len(), candidate.len(), proof.len()])?;
+        replay::check(self.width, &self.program, candidate, proof, lemmas, fuel)?;
+        Self::validate(self.width, candidate)
+    }
+}
+
+impl<C: SelectionContract> Selection<C, 0> {
+    pub fn run_runtime(
+        &self,
+        input: &RuntimeFlock,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        self.run_sorted(input.by_tag(), None, fuel)
+    }
+
+    pub fn run_runtime_in(
+        &self,
+        input: &RuntimeFlock,
+        arena: &mut Arena,
+        fuel: &mut Fuel,
+    ) -> Result<C::Output, RunError> {
+        self.run_sorted(input.by_tag(), Some(arena), fuel)
     }
 }

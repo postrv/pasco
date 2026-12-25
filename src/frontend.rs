@@ -54,8 +54,107 @@ pub struct HostGrant<'a> {
     pub max_verify: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    Canonical,
+    Independent,
+}
+
+#[derive(Debug)]
+pub struct CompiledFlock {
+    pub(crate) name: String,
+    pub(crate) width: usize,
+    pub(crate) fuel: usize,
+    pub(crate) kind: SelectionKind,
+    pub(crate) policy: GraphPolicy,
+}
+impl CompiledFlock {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    pub fn fuel_limit(&self) -> usize {
+        self.fuel
+    }
+    pub fn kind(&self) -> SelectionKind {
+        self.kind
+    }
+    pub fn policy(&self) -> GraphPolicy {
+        self.policy
+    }
+    pub fn observation(&self) -> &'static str {
+        match self.kind {
+            SelectionKind::Canonical => "MinSheepCanonical",
+            SelectionKind::Independent => "MinSheepIndependent",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Program {
+    Graph(CompiledService),
+    Flock(CompiledFlock),
+}
+
+impl Program {
+    pub fn policy(&self) -> GraphPolicy {
+        match self {
+            Self::Graph(g) => g.policy(),
+            Self::Flock(f) => f.policy(),
+        }
+    }
+}
+
+/// Compile either service family. Flock grants are owner-only and name one
+/// exact observation. The initial reduction is a left fold in tag order.
+pub fn compile_program(text: &str) -> Result<Program, Vec<Diagnostic>> {
+    let source = parser::parse(text).map_err(|e| vec![e])?;
+    let Some(kind) = source.selection else {
+        return check::check(source).map(Program::Graph);
+    };
+    let width = source.width.value;
+    if !(1..=crate::proof::MAX_WIDTH).contains(&width) {
+        return Err(vec![Diagnostic::new(
+            source.width.span,
+            "flock width must be in 1..=4096",
+        )]);
+    }
+    if source.mode.value != crate::contract::CostMode::Oblivious {
+        return Err(vec![Diagnostic::new(
+            source.mode.span,
+            "private flocks require cost oblivious",
+        )]);
+    }
+    if source.fuel.value < 2 * width - 1 {
+        return Err(vec![Diagnostic::new(
+            source.fuel.span,
+            format!("tagged selection needs {} fuel", 2 * width - 1),
+        )]);
+    }
+    Ok(Program::Flock(CompiledFlock {
+        name: source.name.value,
+        width,
+        fuel: source.fuel.value,
+        kind,
+        policy: GraphPolicy {
+            objective: source.objective.value,
+            max_verify: source.verify.value,
+            ..GraphPolicy::default()
+        },
+    }))
+}
+
+/// Compile a weight graph. Use [compile_program] to also accept tagged flocks.
 pub fn compile(source: &str) -> Result<CompiledService, Vec<Diagnostic>> {
-    check::check(parser::parse(source).map_err(|d| vec![d])?)
+    match compile_program(source)? {
+        Program::Graph(g) => Ok(g),
+        Program::Flock(_) => Err(vec![Diagnostic::new(
+            Span { start: 0, end: 0 },
+            "use compile_program for tagged flocks",
+        )]),
+    }
 }
 
 /// A live private service whose width comes from the checked source.
@@ -137,6 +236,9 @@ impl CompiledService {
         for node in &self.nodes {
             ids.push(match node.node {
                 GraphNode::Scan => graph.add_extrema()?,
+                GraphNode::OrderStatistic(rank) => graph.add_order_statistic(rank)?,
+                GraphNode::CountAtLeast(k) => graph.add_count_at_least(k)?,
+                GraphNode::SumClamped => graph.add_sum_clamped()?,
                 GraphNode::Project { parent, projection } => {
                     graph.project(*ids.get(parent).ok_or(GraphError::UnknownNode)?, projection)?
                 }

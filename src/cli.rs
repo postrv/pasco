@@ -5,20 +5,24 @@ mod transport;
 pub use evolve::evolve;
 use pasco::contract::Value;
 use pasco::farm::{Disclosure, Noticeboard, RuntimeBatch};
-use pasco::frontend::{CompiledService, HostGrant, MAX_SOURCE, Role, compile};
+use pasco::frontend::{
+    CompiledFlock, CompiledService, HostGrant, MAX_SOURCE, Program, Role, compile_program,
+};
 use pasco::logbook::Session;
+use pasco::selection::FlockSession;
+use pasco::tags::{RuntimeFlock, Sheep, Tag};
 use pasco::{Arena, Fuel};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use storage::Storage;
 
-pub fn load(path: &str) -> Result<CompiledService, String> {
+pub fn load(path: &str) -> Result<Program, String> {
     let mut source = String::new();
     File::open(path)
         .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
         .map_err(|e| format!("{path}: {e}"))?;
-    compile(&source).map_err(|errors| {
+    compile_program(&source).map_err(|errors| {
         errors
             .iter()
             .map(|d| d.render(path, &source))
@@ -28,7 +32,22 @@ pub fn load(path: &str) -> Result<CompiledService, String> {
 }
 
 pub fn check(path: &str) -> Result<(), String> {
-    let source = load(path)?;
+    let source = match load(path)? {
+        Program::Graph(source) => source,
+        Program::Flock(f) => {
+            println!(
+                "Checked {}<Flock<{}>>  owner {}  oblivious  fuel {}/{}  depth {}  verify <= {}",
+                f.name(),
+                f.width(),
+                f.observation(),
+                2 * f.width() - 1,
+                f.fuel_limit(),
+                f.width() - 1,
+                f.policy().max_verify
+            );
+            return Ok(());
+        }
+    };
     println!(
         "Checked {}<{}>  {} nodes, {} outputs",
         source.name(),
@@ -60,7 +79,7 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn batch(args: &[String], width: usize) -> Result<Vec<u16>, String> {
+fn batch_text(args: &[String]) -> Result<String, String> {
     let mut text = String::new();
     if matches!(args,[arg] if arg=="-") {
         io::stdin()
@@ -74,6 +93,54 @@ fn batch(args: &[String], width: usize) -> Result<Vec<u16>, String> {
     if text.len() > MAX_SOURCE {
         return Err("Batch text exceeds 64 KiB.".into());
     }
+    Ok(text)
+}
+
+fn flock(args: &[String], width: usize) -> Result<RuntimeFlock, String> {
+    let text = batch_text(args)?;
+    let bad = "Expected one unsigned tag:kg pair per sheep.";
+    let mut readings = Vec::with_capacity(width);
+    for group in text.split(',') {
+        if group.trim().is_empty() {
+            return Err(bad.into());
+        }
+        for pair in group.split_whitespace() {
+            let (tag, weight) = pair.split_once(':').ok_or(bad)?;
+            if readings.len() == width {
+                return Err(bad.into());
+            }
+            readings.push(Sheep {
+                tag: Tag(tag.parse().map_err(|_| bad)?),
+                kg: weight.parse().map_err(|_| bad)?,
+            });
+        }
+    }
+    if readings.len() != width {
+        return Err(bad.into());
+    }
+    RuntimeFlock::try_from(readings).map_err(String::from)
+}
+
+fn select(f: &CompiledFlock, session: &FlockSession, input: &RuntimeFlock) -> Result<(), String> {
+    let mut fuel = Fuel::new(f.fuel_limit());
+    let mut arena = Arena::try_new(f.width()).map_err(|_| "Cannot allocate scratch space.")?;
+    let tag = session
+        .run_in(input, &mut arena, &mut fuel)
+        .map_err(|e| format!("Selection refused: {e:?}"))?;
+    println!(
+        "{}<Flock<{}>>  fuel used {}  depth {}\n  owner  {} = tag {}",
+        f.name(),
+        f.width(),
+        f.fuel_limit() - fuel.remaining(),
+        session.cost().depth,
+        f.observation(),
+        tag.0
+    );
+    Ok(())
+}
+
+fn batch(args: &[String], width: usize) -> Result<Vec<u16>, String> {
+    let text = batch_text(args)?;
     let mut values = Vec::with_capacity(width);
     for group in text.split(',') {
         if group.trim().is_empty() {
@@ -101,8 +168,8 @@ fn batch(args: &[String], width: usize) -> Result<Vec<u16>, String> {
 
 fn display(value: Value) -> String {
     match value {
-        Value::Weight(w) | Value::Difference(w) => format!("{w} kg"),
-        Value::Bucket(n) => n.to_string(),
+        Value::Weight(w) | Value::Sum(w) | Value::Difference(w) => format!("{w} kg"),
+        Value::Bucket(n) | Value::Count(n) => n.to_string(),
         Value::Flag(b) => b.to_string(),
         Value::Extrema(a, b) | Value::Pair(a, b) => format!("({a}, {b})"),
     }
@@ -121,7 +188,15 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
         [batch, values @ ..] if batch == "--batch" => (None, values),
         _ => return Err("Expected [--logbook FILE] --batch WEIGHTS...".into()),
     };
-    preflight(&source, storage.as_ref().and_then(Storage::bytes))?;
+    let saved = storage.as_ref().and_then(Storage::bytes);
+    let source = match source {
+        Program::Graph(source) => source,
+        Program::Flock(f) => {
+            let session = FlockSession::open(&f, saved)?;
+            return select(&f, &session, &flock(values, f.width())?);
+        }
+    };
+    preflight(&source, saved)?;
     let weights = batch(values, source.width())?;
     with_service(
         &source,
@@ -134,6 +209,19 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
 pub fn audit(path: &str, book: &str, rollback: bool) -> Result<(), String> {
     let source = load(path)?;
     let mut store = Storage::open(Path::new(book), false)?;
+    let source = match source {
+        Program::Graph(source) => source,
+        Program::Flock(f) => {
+            let mut session = FlockSession::open(&f, store.bytes())?;
+            if rollback {
+                session.rollback()?;
+                store.save(&session.encode()?)?;
+            }
+            evolve::revision(session.history(), 0)?;
+            println!("Verified {} records", session.history().len());
+            return Ok(());
+        }
+    };
     let bytes = with_service(
         &source,
         vec![0; source.width()],
@@ -142,7 +230,7 @@ pub fn audit(path: &str, book: &str, rollback: bool) -> Result<(), String> {
             if rollback {
                 session.rollback()?;
             }
-            evolve::revision(session.service(), 0);
+            evolve::revision(session.service().history(), 0)?;
             println!("Verified {} records", session.service().history().len());
             Ok(session.encode()?)
         },

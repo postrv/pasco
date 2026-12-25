@@ -64,7 +64,13 @@ pub enum DiffAtom {
     Band { at_least: u16, below: u16 },
 }
 
-/// Bounded join-semilattice of disclosed information under an `Extrema` root.
+/// Bounded join-semilattice of disclosed information. Sorted reveals the
+/// whole multiset, including every rank, count, sum and endpoint observation.
+/// Each aggregate parameter is a separate atom. Combining different atoms or
+/// an aggregate with any nonempty endpoint disclosure conservatively requires
+/// Sorted. This abstraction makes no width-specific equivalences.
+///
+/// The Extrema branch retains its own more precise joins.
 ///
 /// ```text
 ///                Extrema
@@ -82,6 +88,10 @@ pub enum DiffAtom {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InfoClass {
     Nothing,
+    Sorted,
+    OrderStatistic(u16),
+    CountAtLeast(u16),
+    SumClamped,
     DiffAtom(DiffAtom),
     Difference,
     MinWeight,
@@ -92,6 +102,10 @@ pub enum InfoClass {
 impl InfoClass {
     pub fn of(obs: Observation) -> Self {
         match obs {
+            Observation::Sorted => Self::Sorted,
+            Observation::OrderStatistic(rank) => Self::OrderStatistic(rank),
+            Observation::CountAtLeast(k) => Self::CountAtLeast(k),
+            Observation::SumClamped => Self::SumClamped,
             Observation::Extrema => Self::Extrema,
             Observation::MinWeight => Self::MinWeight,
             Observation::MaxWeight => Self::MaxWeight,
@@ -117,11 +131,14 @@ impl InfoClass {
 
     /// Exact least upper bound in the disclosure semilattice.
     pub fn join(self, other: Self) -> Self {
+        use InfoClass::{CountAtLeast, OrderStatistic, Sorted, SumClamped};
         if self == other {
             return self;
         }
         match (self, other) {
             (Self::Nothing, x) | (x, Self::Nothing) => x,
+            (Sorted | OrderStatistic(_) | CountAtLeast(_) | SumClamped, _)
+            | (_, Sorted | OrderStatistic(_) | CountAtLeast(_) | SumClamped) => Sorted,
             (Self::Extrema, _) | (_, Self::Extrema) => Self::Extrema,
             (Self::DiffAtom(_), Self::DiffAtom(_))
             | (Self::DiffAtom(_), Self::Difference)
@@ -163,6 +180,7 @@ pub struct OutputId(usize);
 #[derive(Debug, PartialEq, Eq)]
 pub enum GraphError {
     InvalidWidth,
+    InvalidRank,
     TooManyDomains,
     DuplicateDomain,
     UnknownDomain,
@@ -201,10 +219,52 @@ impl From<RunError> for GraphError {
     }
 }
 
+// A rank query visits all wires and makes one bit decision in each pass.
+// MAX_WIDTH bounds the charge at 65,552 units.
+fn rank_work(width: usize) -> usize {
+    u16::BITS as usize * (width + 1)
+}
+
+/// Cost of a sealed scan root at the requested width. Count and sum have
+/// one accumulator update per reading. Rank uses sixteen serial scans.
+/// Returns None for invalid widths, out-of-range ranks and non-scan observations.
+pub fn root_cost(width: usize, observation: Observation) -> Option<Cost> {
+    if !(1..=MAX_WIDTH).contains(&width) {
+        return None;
+    }
+    let serial = |work| Cost { work, depth: work };
+    match observation {
+        Observation::Extrema => Some(Cost {
+            work: extrema_fuel(width),
+            depth: width - 1,
+        }),
+        Observation::OrderStatistic(k) if usize::from(k) < width => Some(serial(rank_work(width))),
+        Observation::CountAtLeast(_) | Observation::SumClamped => Some(serial(width)),
+        _ => None,
+    }
+}
+
+// For zero-based rank k, sorted[k] >= x iff at most k readings are below x.
+// Test each bit of the answer from high to low. The scan length and access
+// order stay fixed even for ties, all zeros and the largest possible weight.
+fn order_statistic(input: &[u16], rank: u16) -> u16 {
+    let mut result = 0;
+    for bit in (0..u16::BITS).rev() {
+        let candidate = result | (1u16 << bit);
+        let below: u16 = input.iter().map(|&x| u16::from(x < candidate)).sum();
+        let mask = 0u16.wrapping_sub(u16::from(below <= rank));
+        result |= candidate & mask;
+    }
+    result
+}
+
 // Keep a closed representation so snapshots and proposals describe every
 // executable kernel, including the actual comparison schedule.
 enum ComputeKernel<const N: usize> {
     Scan,
+    OrderStatistic(u16),
+    CountAtLeast(u16),
+    SumClamped,
     Flag(Dynamic<N>),
     Endpoints(Endpoints<N>),
 }
@@ -218,6 +278,23 @@ impl<const N: usize> ComputeKernel<N> {
     ) -> Result<Value, RunError> {
         match self {
             Self::Scan => run_extrema(input, fuel),
+            Self::OrderStatistic(rank) => {
+                fuel.reserve(rank_work(input.len()))?;
+                Ok(Value::Weight(order_statistic(input, *rank)))
+            }
+            Self::CountAtLeast(k) => {
+                fuel.reserve(input.len())?;
+                // Width is at most 4096, so the count always fits in a u16.
+                Ok(Value::Count(
+                    input.iter().map(|&x| u16::from(x >= *k)).sum(),
+                ))
+            }
+            Self::SumClamped => {
+                fuel.reserve(input.len())?;
+                Ok(Value::Sum(
+                    input.iter().copied().fold(0, u16::saturating_add),
+                ))
+            }
             Self::Endpoints(network) => network
                 .run_slice(input, arena, fuel)
                 .map(|(lo, hi)| Value::Extrema(lo, hi)),
@@ -225,32 +302,33 @@ impl<const N: usize> ComputeKernel<N> {
         }
     }
 
-    fn properties(&self, width: usize) -> (Observation, CostMode, Cost) {
+    fn properties(&self, width: usize) -> Result<(Observation, CostMode, Cost), GraphError> {
+        let scan = |obs| {
+            root_cost(width, obs)
+                .map(|cost| (obs, CostMode::Oblivious, cost))
+                .ok_or(GraphError::InvalidRank)
+        };
         match self {
-            Self::Scan => (
-                Observation::Extrema,
-                CostMode::Oblivious,
-                Cost {
-                    work: extrema_fuel(width),
-                    depth: width.saturating_sub(1),
-                },
-            ),
-            Self::Endpoints(network) => (
+            Self::Scan => scan(Observation::Extrema),
+            Self::OrderStatistic(rank) => scan(Observation::OrderStatistic(*rank)),
+            Self::CountAtLeast(k) => scan(Observation::CountAtLeast(*k)),
+            Self::SumClamped => scan(Observation::SumClamped),
+            Self::Endpoints(network) => Ok((
                 Observation::Extrema,
                 CostMode::Oblivious,
                 Cost {
                     work: network.max_fuel(),
                     depth: network.depth(),
                 },
-            ),
-            Self::Flag(program) => (
+            )),
+            Self::Flag(program) => Ok((
                 Observation::SpreadFlag(program.threshold()),
                 program.mode(),
                 Cost {
                     work: program.max_fuel(),
                     depth: program.depth(),
                 },
-            ),
+            )),
         }
     }
 }
@@ -415,6 +493,21 @@ impl<const N: usize> ContractGraph<N> {
         self.add_compute(ComputeKernel::Scan)
     }
 
+    /// Select a zero-based ascending rank, counting duplicate weights separately.
+    pub fn add_order_statistic(&mut self, rank: u16) -> Result<NodeId, GraphError> {
+        self.add_compute(ComputeKernel::OrderStatistic(rank))
+    }
+
+    /// Count readings greater than or equal to the threshold.
+    pub fn add_count_at_least(&mut self, threshold: u16) -> Result<NodeId, GraphError> {
+        self.add_compute(ComputeKernel::CountAtLeast(threshold))
+    }
+
+    /// Sum readings with saturation at u16::MAX.
+    pub fn add_sum_clamped(&mut self) -> Result<NodeId, GraphError> {
+        self.add_compute(ComputeKernel::SumClamped)
+    }
+
     /// Add a comparison network with complete minimum and maximum coverage.
     pub fn add_endpoints(&mut self, network: Endpoints<N>) -> Result<NodeId, GraphError> {
         self.add_compute(ComputeKernel::Endpoints(network))
@@ -432,7 +525,7 @@ impl<const N: usize> ContractGraph<N> {
         if self.nodes.len() >= MAX_NODES {
             return Err(GraphError::TooManyNodes);
         }
-        let (obs, mode, cost) = kernel.properties(self.width);
+        let (obs, mode, cost) = kernel.properties(self.width)?;
         if !self.max_mode.admits(mode) {
             return Err(GraphError::CostMode);
         }
@@ -629,6 +722,12 @@ mod tests {
     fn info_class_satisfies_bounded_join_semilattice_axioms() {
         let all = [
             InfoClass::Nothing,
+            InfoClass::Sorted,
+            InfoClass::OrderStatistic(0),
+            InfoClass::OrderStatistic(1),
+            InfoClass::CountAtLeast(10),
+            InfoClass::CountAtLeast(20),
+            InfoClass::SumClamped,
             InfoClass::DiffAtom(DiffAtom::Threshold(10)),
             InfoClass::DiffAtom(DiffAtom::Threshold(20)),
             InfoClass::DiffAtom(DiffAtom::Bucket(10)),
@@ -645,9 +744,9 @@ mod tests {
             // Idempotence and bounds.
             assert_eq!(a.join(a), a);
             assert_eq!(InfoClass::Nothing.join(a), a);
-            assert_eq!(a.join(InfoClass::Extrema), InfoClass::Extrema);
+            assert_eq!(a.join(InfoClass::Sorted), InfoClass::Sorted);
             assert!(InfoClass::Nothing.is_within(a));
-            assert!(a.is_within(InfoClass::Extrema));
+            assert!(a.is_within(InfoClass::Sorted));
             for &b in &all {
                 // Commutativity and upper bound.
                 assert_eq!(a.join(b), b.join(a));
