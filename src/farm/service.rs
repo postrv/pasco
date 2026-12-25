@@ -94,6 +94,7 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
         Ok(self.seal(self.service.execute(self.input.kg, None, fuel)?))
     }
 
+    #[inline]
     pub fn execute_in(
         &self,
         arena: &mut Arena,
@@ -102,6 +103,7 @@ impl<'a, const N: usize> PrivateGraphService<'a, N> {
         Ok(self.seal(self.service.execute(self.input.kg, Some(arena), fuel)?))
     }
 
+    #[inline]
     fn seal(&self, values: ServiceValues) -> PrivateServiceRun {
         PrivateServiceRun {
             values,

@@ -11,6 +11,7 @@
 
 mod admission;
 pub mod proposer;
+pub(crate) mod rank;
 pub mod wire;
 
 use std::fmt;
@@ -219,14 +220,14 @@ impl From<RunError> for GraphError {
     }
 }
 
-// A rank query visits all wires and makes one bit decision in each pass.
+// The reference rank algorithm visits every wire for each bit decision.
 // MAX_WIDTH bounds the charge at 65,552 units.
 fn rank_work(width: usize) -> usize {
     u16::BITS as usize * (width + 1)
 }
 
 /// Cost of a sealed scan root at the requested width. Count and sum have
-/// one accumulator update per reading. Rank uses sixteen serial scans.
+/// one accumulator update per reading. Ranks are charged for sixteen serial scans.
 /// Returns None for invalid widths, out-of-range ranks and non-scan observations.
 pub fn root_cost(width: usize, observation: Observation) -> Option<Cost> {
     if !(1..=MAX_WIDTH).contains(&width) {
@@ -242,20 +243,6 @@ pub fn root_cost(width: usize, observation: Observation) -> Option<Cost> {
         Observation::CountAtLeast(_) | Observation::SumClamped => Some(serial(width)),
         _ => None,
     }
-}
-
-// For zero-based rank k, sorted[k] >= x iff at most k readings are below x.
-// Test each bit of the answer from high to low. The scan length and access
-// order stay fixed even for ties, all zeros and the largest possible weight.
-fn order_statistic(input: &[u16], rank: u16) -> u16 {
-    let mut result = 0;
-    for bit in (0..u16::BITS).rev() {
-        let candidate = result | (1u16 << bit);
-        let below: u16 = input.iter().map(|&x| u16::from(x < candidate)).sum();
-        let mask = 0u16.wrapping_sub(u16::from(below <= rank));
-        result |= candidate & mask;
-    }
-    result
 }
 
 // Keep a closed representation so snapshots and proposals describe every
@@ -274,13 +261,17 @@ impl<const N: usize> ComputeKernel<N> {
         &self,
         input: &[u16],
         arena: Option<&mut Arena>,
+        sorted: Option<&rank::Sorted>,
         fuel: &mut Fuel,
     ) -> Result<Value, RunError> {
         match self {
-            Self::Scan => run_extrema(input, fuel),
+            Self::Scan => run_extrema(input, fuel).map(|(lo, hi)| Value::Extrema(lo, hi)),
             Self::OrderStatistic(rank) => {
                 fuel.reserve(rank_work(input.len()))?;
-                Ok(Value::Weight(order_statistic(input, *rank)))
+                Ok(Value::Weight(match sorted {
+                    Some(values) => values.get(*rank)?,
+                    None => rank::select(input, *rank)?,
+                }))
             }
             Self::CountAtLeast(k) => {
                 fuel.reserve(input.len())?;
@@ -291,9 +282,10 @@ impl<const N: usize> ComputeKernel<N> {
             }
             Self::SumClamped => {
                 fuel.reserve(input.len())?;
-                Ok(Value::Sum(
-                    input.iter().copied().fold(0, u16::saturating_add),
-                ))
+                // Even MAX_WIDTH copies of u16::MAX fit in u32. Delaying
+                // saturation lets independent lanes accumulate in parallel.
+                let total: u32 = input.iter().copied().map(u32::from).sum();
+                Ok(Value::Sum(total.min(u32::from(u16::MAX)) as u16))
             }
             Self::Endpoints(network) => network
                 .run_slice(input, arena, fuel)
@@ -363,7 +355,7 @@ struct OutputBinding {
 /// inline without touching the global allocator.
 #[derive(Debug, PartialEq, Eq)]
 pub struct GraphValues {
-    outputs: [Option<Value>; MAX_OUTPUTS],
+    outputs: [Value; MAX_OUTPUTS],
     len: usize,
 }
 
@@ -372,7 +364,7 @@ impl GraphValues {
         if id.0 >= self.len {
             return None;
         }
-        self.outputs.get(id.0).copied().flatten()
+        self.outputs.get(id.0).copied()
     }
 
     pub fn len(&self) -> usize {
@@ -393,6 +385,8 @@ pub struct ContractGraph<const N: usize> {
     max_mode: CostMode,
     used_fuel: usize,
     actual_mode: CostMode,
+    interior_ranks: usize,
+    single_extrema: bool,
     domains: Vec<DomainState>,
     nodes: Vec<Node<N>>,
     outputs: Vec<OutputBinding>,
@@ -430,6 +424,8 @@ impl<const N: usize> ContractGraph<N> {
             max_mode: grant.max_mode,
             used_fuel: 0,
             actual_mode: CostMode::Oblivious,
+            interior_ranks: 0,
+            single_extrema: false,
             domains,
             nodes: reserved(MAX_NODES).map_err(|_| GraphError::AllocationFailed)?,
             outputs: reserved(MAX_OUTPUTS).map_err(|_| GraphError::AllocationFailed)?,
@@ -548,7 +544,13 @@ impl<const N: usize> ContractGraph<N> {
             level: cost.depth,
             kind: NodeKind::Compute(kernel),
         });
+        // Only compute nodes change this flag. Any second root, even
+        // when unbound, permanently disables the single-root path.
+        self.single_extrema = id.0 == 0 && obs == Observation::Extrema;
         self.used_fuel = needed;
+        if let Observation::OrderStatistic(k) = obs {
+            self.interior_ranks += usize::from(rank::interior(self.width, k));
+        }
         if mode == CostMode::Adaptive {
             self.actual_mode = CostMode::Adaptive;
         }
@@ -652,12 +654,29 @@ impl<const N: usize> ContractGraph<N> {
         self.execute(input, Some(arena), fuel)
     }
 
+    #[inline]
     pub(crate) fn execute(
         &self,
         input: &[u16],
-        mut arena: Option<&mut Arena>,
+        arena: Option<&mut Arena>,
         fuel: &mut Fuel,
     ) -> Result<GraphValues, GraphError> {
+        static EMPTY_OUTPUTS: [Value; MAX_OUTPUTS] = [Value::Extrema(0, 0); MAX_OUTPUTS];
+        let mut result = GraphValues {
+            outputs: EMPTY_OUTPUTS,
+            len: self.outputs.len(),
+        };
+        self.evaluate(input, arena, fuel, &mut result.outputs)?;
+        Ok(result)
+    }
+
+    fn evaluate(
+        &self,
+        input: &[u16],
+        arena: Option<&mut Arena>,
+        fuel: &mut Fuel,
+        outputs: &mut [Value; MAX_OUTPUTS],
+    ) -> Result<(), GraphError> {
         if input.len() != self.width {
             return Err(GraphError::InvalidWidth);
         }
@@ -667,6 +686,44 @@ impl<const N: usize> ContractGraph<N> {
         {
             return Err(GraphError::Execution(RunError::AllocationFailed));
         }
+        // With a single extrema producer every admitted output has a
+        // unique meaning as a function of its endpoints. Fuse projections
+        // into the output stores. The sole kernel reserves all the fuel.
+        if self.single_extrema {
+            let Some(Node {
+                kind: NodeKind::Compute(kernel),
+                ..
+            }) = self.nodes.first()
+            else {
+                return Err(RunError::InvalidProgram.into());
+            };
+            let (lo, hi) = match kernel {
+                ComputeKernel::Scan => run_extrema(input, fuel)?,
+                ComputeKernel::Endpoints(program) => program.run_slice(input, arena, fuel)?,
+                _ => return Err(RunError::InvalidProgram.into()),
+            };
+            for (slot, binding) in outputs.iter_mut().zip(&self.outputs) {
+                let obs = self
+                    .nodes
+                    .get(binding.node.0)
+                    .ok_or(RunError::InvalidProgram)?
+                    .obs;
+                *slot = obs
+                    .evaluate_endpoints(lo, hi)
+                    .ok_or(RunError::InvalidProgram)?;
+            }
+            return Ok(());
+        }
+        self.evaluate_nodes(input, arena, fuel, outputs)
+    }
+
+    fn evaluate_nodes(
+        &self,
+        input: &[u16],
+        mut arena: Option<&mut Arena>,
+        fuel: &mut Fuel,
+        outputs: &mut [Value; MAX_OUTPUTS],
+    ) -> Result<(), GraphError> {
         // For oblivious graphs, verify the full fuel budget before reading
         // any input so a partial-graph refusal cannot leak intermediate state.
         let mut inner_fuel = if self.actual_mode == CostMode::Oblivious {
@@ -675,48 +732,133 @@ impl<const N: usize> ContractGraph<N> {
         } else {
             None
         };
+        // Adaptive programs must charge each node before reading its input.
+        // Oblivious graphs already paid up front, so all rank nodes can
+        // share a single fixed network when the public shape warrants one.
+        let sorted = if inner_fuel.is_some() && rank::use_network(self.width, self.interior_ranks) {
+            Some(rank::Sorted::new(input)?)
+        } else {
+            None
+        };
         let active_fuel = inner_fuel.as_mut().unwrap_or(fuel);
 
-        let mut values = [None; MAX_NODES];
+        // Only the prefix ending before the current node is readable.
+        // A zero-filled value array avoids tagging every unused slot.
+        static EMPTY_NODES: [Value; MAX_NODES] = [Value::Extrema(0, 0); MAX_NODES];
+        let mut values = EMPTY_NODES;
         for (idx, node) in self.nodes.iter().enumerate() {
             let value = match &node.kind {
                 NodeKind::Compute(kernel) => {
-                    kernel.execute(input, arena.as_deref_mut(), active_fuel)?
+                    kernel.execute(input, arena.as_deref_mut(), sorted.as_ref(), active_fuel)?
                 }
                 NodeKind::Project { parent, projection } => {
-                    let parent_node = self.nodes.get(parent.0).ok_or(RunError::InvalidProgram)?;
                     let parent_value = values
-                        .get(parent.0)
+                        .get(..idx)
+                        .and_then(|prior| prior.get(parent.0))
                         .copied()
-                        .flatten()
                         .ok_or(RunError::InvalidProgram)?;
                     projection
-                        .apply(parent_node.obs, parent_value)
+                        .apply_admitted(node.obs, parent_value)
                         .ok_or(RunError::InvalidProgram)?
                 }
             };
-            *values.get_mut(idx).ok_or(RunError::InvalidProgram)? = Some(value);
+            *values.get_mut(idx).ok_or(RunError::InvalidProgram)? = value;
         }
 
-        let mut outputs = [None; MAX_OUTPUTS];
+        let values = values
+            .get(..self.nodes.len())
+            .ok_or(RunError::InvalidProgram)?;
         for (idx, binding) in self.outputs.iter().enumerate() {
             let value = values
                 .get(binding.node.0)
                 .copied()
-                .flatten()
                 .ok_or(RunError::InvalidProgram)?;
-            *outputs.get_mut(idx).ok_or(RunError::InvalidProgram)? = Some(value);
+            *outputs.get_mut(idx).ok_or(RunError::InvalidProgram)? = value;
         }
-        Ok(GraphValues {
-            outputs,
-            len: self.outputs.len(),
-        })
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fused_output_stores_match_the_derivation_paths_for_every_gap() {
+        use Projection::*;
+        let domain = DomainId::fresh();
+        let mut graph = ContractGraph::<2>::new(GraphGrant {
+            max_mode: CostMode::Oblivious,
+            max_fuel: 8,
+            domains: vec![DomainGrant {
+                domain: domain.clone(),
+                max_disclosure: InfoClass::Extrema,
+                max_quota: 0,
+            }],
+        })
+        .unwrap();
+        let root = graph.add_extrema().unwrap();
+        let diff = graph.project(root, Diff).unwrap();
+        let flag = graph.project(diff, Threshold(10)).unwrap();
+        let within = graph.project(flag, Not).unwrap();
+        let mut nodes = vec![
+            root,
+            diff,
+            flag,
+            within,
+            graph.project(within, Not).unwrap(),
+        ];
+        for projection in [
+            Min,
+            Max,
+            Bucket(1),
+            Bucket(u16::MAX),
+            Threshold(0),
+            Threshold(u16::MAX),
+            And {
+                at_least: 10,
+                below: 20,
+            },
+        ] {
+            nodes.push(graph.project(root, projection).unwrap());
+        }
+        for a in [Scalar::Min, Scalar::Max, Scalar::Diff] {
+            for b in [Scalar::Min, Scalar::Max, Scalar::Diff] {
+                let pair = graph.project(root, Pair(a, b)).unwrap();
+                let copy = graph.project(pair, Identity).unwrap();
+                nodes.extend([
+                    copy,
+                    graph.project(copy, First).unwrap(),
+                    graph.project(copy, Second).unwrap(),
+                ]);
+            }
+        }
+        // Output order and repeats are independent of node order.
+        nodes.push(diff);
+        for node in nodes.into_iter().rev() {
+            graph.bind_output(node, &domain, 0).unwrap();
+        }
+        assert!(graph.single_extrema);
+        for gap in 0..=u16::MAX {
+            let input = [u16::MAX, u16::MAX - gap];
+            let mut fuel = Fuel::new(8);
+            let fused = graph.run(&input, &mut fuel).unwrap();
+            graph.single_extrema = false;
+            let interpreted = graph.run(&input, &mut fuel).unwrap();
+            graph.single_extrema = true;
+            assert_eq!(fused, interpreted);
+            assert_eq!(fuel.remaining(), 0);
+        }
+        // Even an unobserved second root must run and be fully charged.
+        graph.add_extrema().unwrap();
+        assert!(!graph.single_extrema);
+        let mut short = Fuel::new(7);
+        assert!(graph.run(&[0, 1], &mut short).is_err());
+        assert_eq!(short.remaining(), 7);
+        let mut full = Fuel::new(8);
+        graph.run(&[0, 1], &mut full).unwrap();
+        assert_eq!(full.remaining(), 0);
+    }
 
     #[test]
     fn info_class_satisfies_bounded_join_semilattice_axioms() {

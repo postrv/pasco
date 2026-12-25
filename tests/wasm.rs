@@ -1,16 +1,16 @@
 //! End-to-end checks against the Rust interpreter. Only the independent
 //! execution test requires Node. Inputs here are synthetic test vectors.
 use pasco::Fuel;
-use pasco::contract::Value;
+use pasco::contract::{Observation, Value};
 use pasco::farm::{Noticeboard, RuntimeBatch};
 use pasco::frontend::{HostGrant, Role, compile};
-use pasco::graph::proposer::{Strategy, propose_width};
+use pasco::graph::proposer::{Strategy, propose_width, tournament};
 use pasco::graph::wire::{GraphNode, GraphPlan};
 use pasco::logbook::Session;
 use pasco::proof::VerifyFuel;
 use pasco::proof::spread::{Step::*, propose};
 use pasco::proof::wire::encode_spread;
-use pasco::wasm::emit;
+use pasco::wasm::{emit, emit_scalar};
 use std::io::{ErrorKind, Write};
 use std::process::{Command, Stdio};
 
@@ -32,6 +32,11 @@ assert.equal(output.value, 8192);
 const mem = Buffer.from(memory.buffer);
 const n = 2 * width.value, size = 4 * slots.value;
 const out = mem.subarray(output.value, output.value + size);
+// Trap accidental wide stores into the gap and the rest of linear memory.
+mem.fill(0xa5);
+const cleared = Buffer.from(mem);
+cleared.fill(0, 0, n);
+cleared.fill(0, output.value, output.value + size);
 while (at < data.length) {
     out.fill(255);
     data.copy(mem, 0, at, at + n);
@@ -39,18 +44,19 @@ while (at < data.length) {
     assert.equal(run(), output.value);
     assert.deepEqual(out, data.subarray(at, at + size));
     at += size;
-    assert(mem.subarray(0, output.value).every(x => x === 0));
-    assert(mem.subarray(output.value + size).every(x => x === 0));
+    assert(mem.subarray(0, n).every(x => x === 0));
+    assert.deepEqual(mem.subarray(n, output.value), cleared.subarray(n, output.value));
+    assert.deepEqual(mem.subarray(output.value + size), cleared.subarray(output.value + size));
     mem.fill(255, 0, n);
     clear();
-    assert(mem.every(x => x === 0));
+    assert.deepEqual(mem, cleared);
 }
 assert.equal(at, data.length);
 "#;
 
 fn check(source: &str, batches: &[Vec<u16>], install: impl Fn(&mut Session)) -> Vec<u8> {
     let graph = compile(source).unwrap();
-    let mut module = Vec::new();
+    let mut modules = [Vec::new(), Vec::new()];
     let mut cases = Vec::new();
     for weights in batches {
         let board = Noticeboard::default();
@@ -64,18 +70,23 @@ fn check(source: &str, batches: &[Vec<u16>], install: impl Fn(&mut Session)) -> 
         };
         let mut session = Session::open(&graph, &input, grant(), None).unwrap();
         install(&mut session);
-        let bytes = emit(&session).unwrap();
-        if module.is_empty() {
+        let generate = |s: &Session| [emit(s).unwrap(), emit_scalar(s).unwrap()];
+        let bytes = generate(&session);
+        if modules[0].is_empty() {
             let saved = session.encode().unwrap();
             let restored = Session::open(&graph, &input, grant(), Some(&saved)).unwrap();
-            assert_eq!(emit(&restored).unwrap(), bytes);
-            module = bytes;
+            assert_eq!(generate(&restored), bytes);
+            modules = bytes;
         } else {
-            assert_eq!(module, bytes, "module must be independent of the batch");
+            assert_eq!(modules, bytes, "modules must be independent of the batch");
         }
         cases.extend(weights.iter().flat_map(|w| w.to_le_bytes()));
         let service = session.service();
         let run = service.execute(&mut Fuel::new(graph.fuel_limit())).unwrap();
+        // Rust and Wasm share a small sorting network. Verify its outputs
+        // independently before using this run as the expected byte string.
+        let mut ordered = weights.clone();
+        ordered.sort_unstable();
         for (i, binding) in graph.outputs().iter().enumerate() {
             let slot = service.slot(i).unwrap();
             let value = match binding.role {
@@ -84,6 +95,9 @@ fn check(source: &str, batches: &[Vec<u16>], install: impl Fn(&mut Session)) -> 
                     .unwrap(),
                 Role::Yard => Value::Flag(key.read_review(&run.review(&slot).unwrap()).unwrap()),
             };
+            if let Observation::OrderStatistic(k) = binding.observation {
+                assert_eq!(value, Value::Weight(ordered[usize::from(k)]));
+            }
             let lanes = match value {
                 Value::Extrema(a, b) | Value::Pair(a, b) => [a, b],
                 Value::Flag(flag) => [u16::from(flag), 0],
@@ -97,29 +111,37 @@ fn check(source: &str, batches: &[Vec<u16>], install: impl Fn(&mut Session)) -> 
         }
         assert_eq!(board.posted(), None);
     }
+    let [module, scalar] = modules;
+    execute(&module, graph.width(), graph.outputs().len(), &cases);
+    if scalar != module {
+        execute(&scalar, graph.width(), graph.outputs().len(), &cases);
+    }
+    module
+}
+
+fn execute(module: &[u8], width: usize, slots: usize, cases: &[u8]) {
     assert!(module.starts_with(b"\0asm\x01\0\0\0"));
     let mut child = match Command::new("node")
         .args(["-e", NODE])
-        .arg(graph.width().to_string())
-        .arg(graph.outputs().len().to_string())
+        .arg(width.to_string())
+        .arg(slots.to_string())
         .stdin(Stdio::piped())
         .spawn()
     {
         Ok(child) => child,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             eprintln!("Skipping independent Wasm execution: node is not installed");
-            return module;
+            return;
         }
         Err(e) => panic!("{e}"),
     };
     let mut pipe = child.stdin.take().unwrap();
     pipe.write_all(&(module.len() as u32).to_le_bytes())
         .unwrap();
-    pipe.write_all(&module).unwrap();
-    pipe.write_all(&cases).unwrap();
+    pipe.write_all(module).unwrap();
+    pipe.write_all(cases).unwrap();
     drop(pipe);
     assert!(child.wait().unwrap().success());
-    module
 }
 
 fn upgrade(session: &mut Session, plan: GraphPlan) {
@@ -162,6 +184,41 @@ fn example(width: usize, graph: &str) -> String {
         evolve {{ preserves exact_output improves work verify <= 2000 }}
     }}"
     )
+}
+
+#[test]
+fn vector_tails_counts_and_rank_boundaries_match_scalar_execution() {
+    for n in [8, 9, 15, 17, 33, 64, 65, 72, 79, 128, 145, 4095, 4096] {
+        let source = example(
+            n,
+            &format!(
+                "emit owner <- Extrema(batch), CountAtLeast(batch, 0),
+                 CountAtLeast(batch, 32768), CountAtLeast(batch, 65535),
+                 SumClamped(batch), OrderStatistic(batch, 0),
+                 OrderStatistic(batch, {}), OrderStatistic(batch, {})",
+                n / 2,
+                n - 1
+            ),
+        );
+        let mut exact = vec![1; n];
+        exact[n - 1] = u16::MAX - (n as u16);
+        let mut saturated = exact.clone();
+        saturated[n - 1] += 2;
+        let varying = (0..n).map(|i| ((i * 25601) ^ (i >> 2)) as u16).collect();
+        let mut ties = vec![32767; n];
+        ties[n - 1] = u16::MAX;
+        ties[n / 2] = 32768;
+        check(&source, &[exact, saturated, varying, ties], |_| {});
+    }
+}
+
+#[test]
+fn all_sorted_slots_fit_even_with_large_local_indices() {
+    for n in [7, 31, 64] {
+        let source = example(n, "emit owner <- Sorted(batch)");
+        let scrambled = (0..n).map(|i| ((i * 17231) % 65536) as u16).collect();
+        check(&source, &[scrambled, vec![65535; n]], |_| {});
+    }
 }
 
 #[test]
@@ -227,4 +284,47 @@ fn certified_flags_honor_final_probes_and_fixed_zero_threshold_prefixes() {
             );
         });
     }
+}
+
+#[test]
+fn tournament_flags_and_ranks_can_reuse_wires() {
+    let source = example(
+        17,
+        "emit owner <- SpreadFlag(Extrema(batch), 10),
+         OrderStatistic(batch, 8), OrderStatistic(batch, 16)",
+    );
+    let mut wide = vec![65535; 17];
+    wide[16] -= 10;
+    let mut narrow = wide.clone();
+    narrow[16] += 1;
+    check(&source, &[wide, narrow], |session| {
+        let plan = session.service().plan().unwrap();
+        upgrade(
+            session,
+            propose_width(17, &plan, Strategy::Fuse).unwrap().unwrap(),
+        );
+    });
+}
+
+#[test]
+fn a_different_valid_schedule_still_executes_its_compare_swaps() {
+    let source = example(9, "emit owner <- Extrema(batch)");
+    let batch = [vec![51, 60, 65535, 7, 1000, 0, 6, 9, 2]];
+    let module = |swap| {
+        check(&source, &batch, |session| {
+            let mut program = tournament::<9>().unwrap();
+            if swap {
+                program.swap(0, 1); // independent comparisons
+            }
+            let claims = propose::<9>(&program).unwrap();
+            upgrade(
+                session,
+                GraphPlan {
+                    nodes: vec![GraphNode::Endpoints { program, claims }],
+                    outputs: vec![0],
+                },
+            );
+        })
+    };
+    assert_ne!(module(false), module(true));
 }

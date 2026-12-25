@@ -24,6 +24,29 @@ pub enum Observation {
     Pair(Scalar, Scalar),
 }
 
+impl Observation {
+    // Only for checked paths rooted at a single Extrema. No aggregate
+    // or rank is determined by this pair in the general case.
+    #[inline]
+    pub(crate) fn evaluate_endpoints(self, lo: u16, hi: u16) -> Option<Value> {
+        let gap = hi.checked_sub(lo)?;
+        Some(match self {
+            Self::Extrema => Value::Extrema(lo, hi),
+            Self::MinWeight => Value::Weight(lo),
+            Self::MaxWeight => Value::Weight(hi),
+            Self::Difference => Value::Difference(gap),
+            Self::SpreadFlag(k) => Value::Flag(gap >= k),
+            Self::WithinRange(k) => Value::Flag(gap < k),
+            Self::SpreadBucket(w) => Value::Bucket(gap.checked_div(w)?),
+            Self::SpreadBand { at_least, below } => Value::Flag((gap >= at_least) & (gap < below)),
+            Self::Pair(a, b) => Value::Pair(a.read(lo, hi), b.read(lo, hi)),
+            Self::Sorted | Self::OrderStatistic(_) | Self::CountAtLeast(_) | Self::SumClamped => {
+                return None;
+            }
+        })
+    }
+}
+
 /// Components that can be computed together from the same extrema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar {
@@ -136,6 +159,14 @@ impl Projection {
         if !input.matches(parent) {
             return None;
         }
+        self.apply_admitted(output, input)
+    }
+
+    // A graph node stores the result of output(parent) at construction.
+    // Its operands come from that same immutable graph. Keep value-shape
+    // and arithmetic checks here without re-deriving the type per batch.
+    #[inline]
+    pub(crate) fn apply_admitted(self, output: Observation, input: Value) -> Option<Value> {
         match (self, input) {
             (Self::Identity, v) => Some(v),
             (Self::Min, Value::Extrema(lo, _)) => Some(Value::Weight(lo)),

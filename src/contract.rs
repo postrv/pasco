@@ -121,20 +121,21 @@ pub(crate) fn extrema_fuel(width: usize) -> usize {
     width + 2 * width.saturating_sub(1)
 }
 
-pub(crate) fn run_extrema(input: &[u16], fuel: &mut Fuel) -> Result<Value, RunError> {
+#[inline]
+pub(crate) fn run_extrema(input: &[u16], fuel: &mut Fuel) -> Result<(u16, u16), RunError> {
     fuel.reserve(extrema_fuel(input.len()))?;
     let (&first, rest) = input.split_first().ok_or(RunError::InvalidProgram)?;
     let (lo, hi) = rest
         .iter()
         .fold((first, first), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-    Ok(Value::Extrema(lo, hi))
+    Ok((lo, hi))
 }
 
 struct Extrema;
 
 impl<const N: usize> Executor<N> for Extrema {
     fn run(&self, input: &[u16; N], fuel: &mut Fuel) -> Result<Value, RunError> {
-        run_extrema(input, fuel)
+        run_extrema(input, fuel).map(|(lo, hi)| Value::Extrema(lo, hi))
     }
 
     fn max_fuel(&self) -> usize {

@@ -7,15 +7,18 @@
 //! Each result is two little-endian u16s. Extrema and pairs use both lanes.
 //! Scalars use the first, booleans are 0 or 1, and unused lanes are zero.
 //! Call `clear()` to erase both buffers. All temporary wires are locals.
+//! [emit] uses Wasm SIMD for eight or more readings. [emit_scalar] targets
+//! engines without SIMD. Both entry points use the same memory layout.
 //!
 //! The caller sees every result. Keep the module with the owner. It has no
 //! noticeboard, release permit, input weights or imports. Fixed public loop
 //! bounds and Wasm selects do not guarantee constant native execution time.
 
 use crate::contract::{CostMode, Observation, Projection, Scalar};
+use crate::graph::rank;
 use crate::graph::wire::GraphNode;
 use crate::logbook::Session;
-use crate::proof::spread::Step;
+use crate::proof::spread::{Step, is_tournament};
 use crate::proof::wire::verify_dynamic_width;
 use crate::proof::{MAX_STEPS, MAX_WIDTH, VerifyFuel};
 
@@ -44,6 +47,20 @@ const ADD: u8 = 0x6a;
 const SUB: u8 = 0x6b;
 const OR: u8 = 0x72;
 
+const UNROLL: usize = 4;
+const VECTOR_INPUT: usize = 2 * UNROLL; // up to two reductions per chunk
+
+// Predicate reductions compare with the value in CANDIDATE. Min and Max
+// share the input loads in one pass, both in scalar and vector code.
+#[derive(Clone, Copy)]
+enum Reduce {
+    Min,
+    Max,
+    Below,
+    AtLeast,
+    Sum,
+}
+
 struct Code(Vec<u8>);
 
 impl Code {
@@ -71,10 +88,14 @@ impl Code {
         self.blob(data);
     }
 
-    fn function(locals: usize) -> Self {
-        let mut code = Self(vec![1]); // one local declaration group
+    fn function(locals: usize, simd: bool) -> Self {
+        let mut code = Self(vec![if simd { 2 } else { 1 }]);
         code.leb(locals, false);
         code.op(I32);
+        if simd {
+            code.leb(VECTOR_INPUT + 1, false);
+            code.op(0x7b); // v128 accumulators and one input
+        }
         code
     }
 
@@ -99,37 +120,44 @@ impl Code {
         self.leb(offset, false);
     }
 
-    fn walk(&mut self, words: usize, body: impl FnOnce(&mut Self)) {
-        if words == 0 {
-            return;
+    // Iterate over complete, fixed-size chunks. Small ranges get straight-line
+    // code. The body consumes an address from the stack plus a static offset.
+    fn walk(&mut self, bytes: usize, stride: usize, body: impl Fn(&mut Self, usize)) {
+        let mut end = 0;
+        if bytes > 16 * stride {
+            let step = UNROLL * stride;
+            end = bytes / step * step;
+            self.constant(0);
+            self.set(CURSOR);
+            self.0.extend([0x03, 0x40]); // loop, empty block type
+            for pos in (0..step).step_by(stride) {
+                self.get(CURSOR);
+                body(self, pos);
+            }
+            self.get(CURSOR);
+            self.constant(step);
+            self.op(ADD);
+            self.0.extend([0x22, 0]); // local.tee CURSOR
+            self.constant(end);
+            self.op(LT);
+            self.0.extend([0x0d, 0, END]); // br_if 0
         }
-        self.constant(0);
-        self.set(CURSOR);
-        self.0.extend([0x03, 0x40]); // loop, empty block type
-        body(self);
-        self.get(CURSOR);
-        self.constant(2);
-        self.op(ADD);
-        self.0.extend([0x22, 0]); // local.tee CURSOR
-        self.constant(words * 2);
-        self.op(LT);
-        self.0.extend([0x0d, 0, END]); // br_if 0
+        for pos in (end..bytes).step_by(stride) {
+            self.constant(0);
+            body(self, pos);
+        }
     }
 
     fn erase(&mut self, offset: usize, words: usize) {
-        self.walk(words, |c| {
-            c.get(CURSOR);
-            c.constant(0);
-            c.memory(0x3b, offset); // i32.store16
+        // Clear only the advertised range, including any partial last chunk.
+        let full = words / 4 * 8;
+        self.walk(full, 8, |c, pos| {
+            c.0.extend([0x42, 0]); // i64.const 0
+            c.memory(0x37, offset + pos); // i64.store
         });
-    }
-
-    fn scan(&mut self, width: usize, update: impl FnOnce(&mut Self)) {
-        self.walk(width, |c| {
-            c.get(CURSOR);
-            c.memory(0x2f, 0); // i32.load16_u
-            c.set(READING);
-            update(c);
+        self.walk(words * 2 - full, 2, |c, pos| {
+            c.constant(0);
+            c.memory(0x3b, offset + full + pos); // i32.store16
         });
     }
 
@@ -142,63 +170,149 @@ impl Code {
         self.op(SELECT);
     }
 
-    fn extrema(&mut self, width: usize, dst: usize) {
-        self.constant(65535);
-        self.set(dst);
-        self.scan(width, |c| {
-            c.choose(dst, READING, LT);
-            c.set(dst);
-            c.choose(dst + 1, READING, GT);
-            c.set(dst + 1);
-        });
+    fn compare(&mut self, a: usize, b: usize) {
+        // Both selected values stay on the stack until the last read.
+        self.choose(a, b, LT);
+        self.choose(a, b, GT);
+        self.set(b);
+        self.set(a);
     }
 
-    fn rank(&mut self, width: usize, rank: u16, dst: usize) {
-        // The k-th smallest weight is >= x iff at most k weights lie below x.
-        for bit in (0..16).rev() {
-            self.get(dst);
-            self.constant(1 << bit);
-            self.op(OR);
-            self.set(CANDIDATE);
-            self.constant(0);
-            self.set(BELOW);
-            self.scan(width, |c| {
-                c.get(BELOW);
-                c.get(READING);
-                c.get(CANDIDATE);
-                c.op(LT);
-                c.op(ADD);
-                c.set(BELOW);
-            });
-            self.get(CANDIDATE);
-            self.get(dst);
-            self.get(BELOW);
-            self.constant(rank.into());
-            self.op(LE);
-            self.op(SELECT);
-            self.set(dst);
-        }
+    fn simd(&mut self, opcode: usize) {
+        self.op(0xfd);
+        self.leb(opcode, false);
     }
 
-    fn aggregate(&mut self, width: usize, threshold: Option<u16>, dst: usize) {
-        self.scan(width, |c| {
-            c.get(dst);
-            c.get(READING);
-            if let Some(k) = threshold {
-                c.constant(k.into());
-                c.op(GE);
+    fn reduce_vectors(&mut self, width: usize, dst: usize, v: usize, ops: &[Reduce]) -> usize {
+        use Reduce::*;
+        // Reduce eight columns independently, then combine them with
+        // rotations by 4, 2 and 1 lanes. Unsigned saturated addition is
+        // associative. All counts fit in u16 since MAX_WIDTH is 4096.
+        let combine = |op| match op {
+            Min => 0x97,                   // i16x8.min_u
+            Max => 0x99,                   // i16x8.max_u
+            Sum | Below | AtLeast => 0x90, // i16x8.add_sat_u
+        };
+        let full = width / 8 * 16;
+        // Give each unrolled load an independent accumulator for long
+        // inputs. A single chain saves setup and merging on short batches.
+        let chains = if full >= 256 { UNROLL } else { 1 };
+        for (i, op) in ops.iter().enumerate() {
+            for chain in 0..chains {
+                self.constant(if matches!(op, Min) { 65535 } else { 0 });
+                self.simd(0x10); // i16x8.splat
+                self.set(v + i * chains + chain);
             }
-            c.op(ADD);
-            c.set(dst);
+        }
+        self.walk(full, 16, |c, pos| {
+            c.simd(0); // v128.load
+            c.op(4);
+            c.leb(pos, false);
+            c.set(v + VECTOR_INPUT);
+            for (i, &op) in ops.iter().enumerate() {
+                let acc = v + i * chains + (pos / 16) % chains;
+                c.get(acc);
+                c.get(v + VECTOR_INPUT);
+                if matches!(op, Below | AtLeast) {
+                    c.get(CANDIDATE);
+                    c.simd(0x10);
+                    c.simd(if matches!(op, Below) { 0x30 } else { 0x36 }); // lt_u / ge_u
+                    c.simd(0x91); // i16x8.sub: a true mask is -1
+                } else {
+                    c.simd(combine(op));
+                }
+                c.set(acc);
+            }
         });
-        if threshold.is_none() {
-            // MAX_WIDTH * 65535 fits in i32. One final clamp is equivalent
-            // to saturating after each nonnegative addition.
+        for (i, &op) in ops.iter().enumerate() {
+            let lane = v + i * chains;
+            for next in 1..chains {
+                self.get(lane);
+                self.get(lane + next);
+                self.simd(combine(op));
+                self.set(lane);
+            }
+            for offset in [8, 4, 2] {
+                self.get(lane);
+                self.get(lane);
+                self.get(lane);
+                self.simd(0x0d); // i8x16.shuffle
+                self.0.extend(offset..offset + 16);
+                self.simd(combine(op));
+                self.set(lane);
+            }
+            self.get(lane);
+            self.simd(0x19); // i16x8.extract_lane_u
+            self.op(0);
+            self.set(dst + i);
+        }
+        full
+    }
+
+    fn reduce(&mut self, width: usize, dst: usize, vector: Option<usize>, ops: &[Reduce]) {
+        use Reduce::*;
+        let folded = if let Some(v) = vector {
+            self.reduce_vectors(width, dst, v, ops)
+        } else {
+            for (i, op) in ops.iter().enumerate() {
+                self.constant(if matches!(op, Min) { 65535 } else { 0 });
+                self.set(dst + i);
+            }
+            0
+        };
+        self.walk(2 * width - folded, 2, |c, pos| {
+            c.memory(0x2f, folded + pos); // i32.load16_u
+            c.set(READING);
+            for (i, &op) in ops.iter().enumerate() {
+                match op {
+                    Min => c.choose(dst + i, READING, LT),
+                    Max => c.choose(dst + i, READING, GT),
+                    Sum | Below | AtLeast => {
+                        c.get(dst + i);
+                        c.get(READING);
+                        if !matches!(op, Sum) {
+                            c.get(CANDIDATE);
+                            c.op(if matches!(op, Below) { LT } else { GE });
+                        }
+                        c.op(ADD);
+                    }
+                }
+                c.set(dst + i);
+            }
+        });
+        if matches!(ops, [Sum]) && folded < 2 * width {
+            // MAX_WIDTH * 65535 fits in i32. Clamp the scalar contribution.
             self.constant(65535);
             self.set(CANDIDATE);
             self.choose(dst, CANDIDATE, LT);
             self.set(dst);
         }
+    }
+
+    fn rank(&mut self, width: usize, rank: u16, dst: usize, vector: Option<usize>) {
+        // The k-th smallest weight is >= x iff at most k weights lie below x.
+        // Use the unused upper lane as the public bit mask, ending at zero.
+        self.constant(1 << 15);
+        self.set(dst + 1);
+        self.0.extend([0x03, 0x40]);
+        self.get(dst);
+        self.get(dst + 1);
+        self.op(OR);
+        self.set(CANDIDATE);
+        self.reduce(width, BELOW, vector, &[Reduce::Below]);
+        self.get(CANDIDATE);
+        self.get(dst);
+        self.get(BELOW);
+        self.constant(rank.into());
+        self.op(LE);
+        self.op(SELECT);
+        self.set(dst);
+        self.get(dst + 1);
+        self.constant(1);
+        self.op(0x76); // i32.shr_u
+        self.op(0x22); // local.tee
+        self.leb(dst + 1, false);
+        self.0.extend([0x0d, 0, END]);
     }
 
     fn hit(&mut self, a: usize, b: usize, k: u16, dst: usize) {
@@ -213,6 +327,14 @@ impl Code {
         self.set(dst);
     }
 
+    fn load_wires(&mut self, width: usize, base: usize) {
+        for i in 0..width {
+            self.constant(0);
+            self.memory(0x2f, 2 * i);
+            self.set(base + i);
+        }
+    }
+
     fn network(
         &mut self,
         width: usize,
@@ -220,22 +342,24 @@ impl Code {
         steps: &[Step],
         threshold: Option<u16>,
         dst: usize,
+        vector: Option<usize>,
     ) -> Result<(), String> {
-        for i in 0..width {
-            self.constant(0);
-            self.memory(0x2f, 2 * i);
-            self.set(base + i);
+        // Only reassociate a recognized comparison-only tournament. Its
+        // implicit final flag test, if present, uses the exact two extrema.
+        if vector.is_some() && is_tournament(width, steps) {
+            self.reduce(width, dst, vector, &[Reduce::Min, Reduce::Max]);
+            if let Some(k) = threshold {
+                self.scalar(dst, Scalar::Diff);
+                self.constant(k.into());
+                self.op(GE);
+                self.set(dst);
+            }
+            return Ok(());
         }
+        self.load_wires(width, base);
         for &step in steps {
             match step {
-                Step::Compare(i, j) => {
-                    // Leave both selected values on the stack until both
-                    // original operands have been read for the last time.
-                    self.choose(base + i, base + j, LT);
-                    self.choose(base + i, base + j, GT);
-                    self.set(base + j);
-                    self.set(base + i);
-                }
+                Step::Compare(i, j) => self.compare(base + i, base + j),
                 Step::Probe(i, j) => self.hit(base + i, base + j, threshold.ok_or(BAD)?, dst),
             }
         }
@@ -317,6 +441,15 @@ impl Code {
 /// Emit only from a deployed or replayed session. No public plan alone can
 /// request code generation. The generated module contains no host bindings.
 pub fn emit(session: &Session<'_>) -> Result<Vec<u8>, String> {
+    compile(session, true)
+}
+
+/// Emit a module using only scalar instructions for engines without Wasm SIMD.
+pub fn emit_scalar(session: &Session<'_>) -> Result<Vec<u8>, String> {
+    compile(session, false)
+}
+
+fn compile(session: &Session<'_>, simd: bool) -> Result<Vec<u8>, String> {
     let width = session.width();
     let plan = session
         .service()
@@ -327,25 +460,60 @@ pub fn emit(session: &Session<'_>) -> Result<Vec<u8>, String> {
         .nodes
         .iter()
         .any(|node| matches!(node, GraphNode::Endpoints { .. } | GraphNode::Flag { .. }));
-    let mut code = Code::function(base + if has_network { width } else { 0 });
+    let interior_ranks = plan
+        .nodes
+        .iter()
+        .filter(|node| {
+            matches!(node,
+                GraphNode::OrderStatistic(k) if rank::interior(width, *k)
+            )
+        })
+        .count();
+    let sort = rank::use_network(width, interior_ranks);
+    let locals = base + if has_network || sort { width } else { 0 };
+    let vector = (simd && width >= 8).then_some(locals);
+    let mut code = Code::function(locals, vector.is_some());
+
+    if sort {
+        // Compute every requested rank once, before other kernels reuse the
+        // wire scratch. The fixed network is independent of the readings.
+        code.load_wires(width, base);
+        rank::sort_pairs(width, |i, j| code.compare(base + i, base + j));
+        for (i, node) in plan.nodes.iter().enumerate() {
+            if let GraphNode::OrderStatistic(k) = node {
+                code.get(base + usize::from(*k));
+                code.set(lane(i));
+            }
+        }
+    }
     let mut obs = Vec::with_capacity(plan.nodes.len());
     for (i, node) in plan.nodes.iter().enumerate() {
         let dst = lane(i);
         let value = match node {
             GraphNode::Scan => {
-                code.extrema(width, dst);
+                code.reduce(width, dst, vector, &[Reduce::Min, Reduce::Max]);
                 Observation::Extrema
             }
             GraphNode::OrderStatistic(k) => {
-                code.rank(width, *k, dst);
+                if !sort {
+                    if *k == 0 {
+                        code.reduce(width, dst, vector, &[Reduce::Min]);
+                    } else if usize::from(*k) + 1 == width {
+                        code.reduce(width, dst, vector, &[Reduce::Max]);
+                    } else {
+                        code.rank(width, *k, dst, vector);
+                    }
+                }
                 Observation::OrderStatistic(*k)
             }
             GraphNode::SumClamped => {
-                code.aggregate(width, None, dst);
+                code.reduce(width, dst, vector, &[Reduce::Sum]);
                 Observation::SumClamped
             }
             GraphNode::CountAtLeast(k) => {
-                code.aggregate(width, Some(*k), dst);
+                code.constant((*k).into());
+                code.set(CANDIDATE);
+                code.reduce(width, dst, vector, &[Reduce::AtLeast]);
                 Observation::CountAtLeast(*k)
             }
             GraphNode::Project { parent, projection } => {
@@ -355,7 +523,7 @@ pub fn emit(session: &Session<'_>) -> Result<Vec<u8>, String> {
                 output
             }
             GraphNode::Endpoints { program, .. } => {
-                code.network(width, base, program, None, dst)?;
+                code.network(width, base, program, None, dst, vector)?;
                 Observation::Extrema
             }
             GraphNode::Flag { frame } => {
@@ -371,23 +539,32 @@ pub fn emit(session: &Session<'_>) -> Result<Vec<u8>, String> {
                 )
                 .map_err(|e| format!("Cannot decode checked flag ({e:?})."))?;
                 let prefix = flag.program().get(..flag.max_fuel() - width).ok_or(BAD)?;
-                code.network(width, base, prefix, Some(flag.threshold()), dst)?;
+                code.network(width, base, prefix, Some(flag.threshold()), dst, vector)?;
                 Observation::SpreadFlag(flag.threshold())
             }
         };
         obs.push(value);
     }
     for (slot, &node) in plan.outputs.iter().enumerate() {
-        for field in 0..2 {
-            code.constant(0);
-            code.get(lane(node) + field);
-            code.memory(0x3b, OUTPUT + slot * 4 + field * 2);
+        // Each 16-bit scalar is already zero extended. Store the complete
+        // output word so the unused lane can't retain an earlier result.
+        code.constant(0);
+        code.get(lane(node));
+        if matches!(
+            obs.get(node).ok_or(BAD)?,
+            Observation::Extrema | Observation::Pair(..)
+        ) {
+            code.get(lane(node) + 1);
+            code.constant(16);
+            code.op(0x74); // i32.shl
+            code.op(OR);
         }
+        code.memory(0x36, OUTPUT + slot * 4); // i32.store
     }
     code.erase(0, width);
     code.constant(OUTPUT);
     code.op(END);
-    let mut clear = Code::function(1);
+    let mut clear = Code::function(1, false);
     clear.erase(0, width);
     clear.erase(OUTPUT, plan.outputs.len() * 2);
     clear.op(END);

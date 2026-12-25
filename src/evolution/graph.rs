@@ -160,6 +160,7 @@ impl<const N: usize> GraphService<N> {
         self.execute(input, Some(arena), fuel)
     }
 
+    #[inline]
     pub(crate) fn execute(
         &self,
         input: &[u16],
