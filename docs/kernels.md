@@ -41,6 +41,20 @@ does not imply fewer machine instructions or less elapsed time. On the
 when the interpreter must dispatch each compare-swap. No timing sample
 can change the grant or decide admission.
 
+### One farm measurement
+
+On an Apple M1 Max with Rust 1.98.0 and Node.js 26.13.0, revisions 1 and 3
+gave the following medians for seven samples of 500,000 batches each.
+Each batch contained the same 16 synthetic readings.
+
+| Backend | Scan (46 fuel, depth 17) | Network (38 fuel, depth 5) |
+| --- | ---: | ---: |
+| Rust | 109.35 ns/batch | 244.64 ns/batch |
+| Wasm | 33.12 ns/batch | 39.89 ns/batch |
+
+For a local comparison, add `--iterations 500000` to each `bench` command
+above. Hardware, compiler and runtime versions can change the result.
+
 ## Wasm interface
 
 The [emitter](../src/wasm.rs) accepts a deployed session and emits an

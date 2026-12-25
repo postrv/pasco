@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 description = "An executable experiment in contracts, synthesis and bounded effects"
+repository = "https://github.com/postrv/pasco"
+readme = "README.md"
+license-file = "LICENSE"
 
 [lints.rust]
 unsafe_code = "forbid"

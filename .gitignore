@@ -1,3 +1,6 @@
 /target/
 /tools/search-wasm/target/
 /tools/__pycache__/
+/.narsil-cache/
+*.logbook
+*.wasm

@@ -3,6 +3,10 @@ name = "pasco-search"
 version = "0.1.0"
 edition = "2024"
 publish = false
+description = "A bounded search proposer for Pasco's WebAssembly sandbox"
+repository = "https://github.com/postrv/pasco"
+readme = "../../README.md"
+license-file = "../../LICENSE"
 
 [lib]
 crate-type = ["cdylib"]

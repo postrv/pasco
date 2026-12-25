@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Rust and Wasmtime
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+          rustup override set 1.98.0
+          python3 -m venv target/sandbox-env
+          target/sandbox-env/bin/python3 -I -m pip install --only-binary=:all: -r tools/requirements-sandbox.txt
+      - name: Check the host and Wasm guest
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path tools/search-wasm/Cargo.toml -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path tools/search-wasm/Cargo.toml --target wasm32-unknown-unknown --release -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps
+      - name: Run Rust tests and compare Wasm with Rust
+        run: |
+          node --version
+          cargo test --locked --all-targets
+          cargo test --locked --doc
+      - name: Exercise native and sandboxed proposers
+        run: |
+          cargo build --locked --bin pasco --example search_proposer
+          cargo build --locked --manifest-path tools/search-wasm/Cargo.toml --target wasm32-unknown-unknown --target-dir target/search-wasm --release
+          python3 -I tools/test_agents.py -v
+          target/sandbox-env/bin/python3 -I tools/test_sandbox.py -v

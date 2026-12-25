@@ -1,5 +1,7 @@
 # Pasco
 
+[![CI](https://github.com/postrv/pasco/actions/workflows/ci.yml/badge.svg)](https://github.com/postrv/pasco/actions/workflows/ci.yml) · [MITNC-1.0](LICENSE)
+
 **Fixed intent. Freedom of execution.**
 
 Pasco is a Rust experiment in letting an agent replace an algorithm while the
@@ -22,6 +24,14 @@ still said what he meant.
 In this experiment an agent can propose a faster program. If the checker
 can prove it meets the same contract, the host can adopt it automatically.
 Changing what the contract promises remains the owner’s decision.
+
+| Try it | What happens |
+| --- | --- |
+| [Farm](examples/farm.pasco) | One [sandboxed proposal](docs/sandbox.md) cuts fuel from 46 to 38 and depth from 17 to 5. The yard still learns just one bit. |
+| [Harvest](examples/harvest.pasco) | The owner sees sorted weights, a count and a bounded sum. Two named theories define the yard’s review flag. |
+| [Lightest](examples/flock.pasco) | A reusable proof cuts depth from 15 to 4 while keeping the same winning ear tag, even in a tie. |
+| [Benchmark](docs/kernels.md) | On an M1 Max, the original Wasm scan processed 30 million batches per second. The lower-fuel graph managed 25 million. |
+| [Check the verifier](docs/verification.md) | Four generated test suites and five bounded Kani proofs exercise the checker. The Rust host and Wasm emitter use no third-party crates. |
 
 ## Signalbook, a standard theory for a flock of sheep
 
@@ -522,3 +532,10 @@ The same search runs as an [import-free Wasm guest](docs/sandbox.md).
 A separate [model adapter](docs/agents.md#let-a-model-choose-a-plan) lets a
 configured model choose among proposed proofs. See [checking the verifier](docs/verification.md)
 for reproducible generated tests, independent oracles and bounded Kani checks.
+
+## License
+
+Pasco is source-available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+Section 2 excludes Anthropic, its affiliates and parties acting on their
+behalf. Independent users can choose their own tools for their own purposes
+under section 2(c). Redistribution must preserve the exclusion.
