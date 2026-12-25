@@ -90,3 +90,62 @@ fn malformed_batches_are_refused_without_echoing_readings() {
         assert!(!String::from_utf8_lossy(&out.stderr).contains(value));
     }
 }
+
+#[test]
+fn oversized_utf8_source_and_stdin_batches_report_size_errors() {
+    let dir = std::env::temp_dir().join(format!("pasco-cli-utf8-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    // Place both a 2-byte UTF-8 char (`é`, complete at MAX_SOURCE+1) and a 3-byte char (`€`,
+    // split mid-character at MAX_SOURCE+1) straddling the 64 KiB boundary.
+    for (name, ch) in [("big2.pasco", 'é'), ("big3.pasco", '€')] {
+        let src_path = dir.join(name);
+        let mut big = String::from("// ");
+        big.push_str(&"a".repeat(pasco::frontend::MAX_SOURCE - big.len() - 1));
+        big.push(ch);
+        assert!(big.len() > pasco::frontend::MAX_SOURCE);
+        std::fs::write(&src_path, &big).unwrap();
+        let out = Command::new(PASCO)
+            .arg("check")
+            .arg(&src_path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("source exceeds 64 KiB"),
+            "{name}: {out:?}"
+        );
+    }
+
+    // Invalid UTF-8 within 64 KiB fails cleanly.
+    let bad_utf8 = dir.join("bad.pasco");
+    std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+    let out = Command::new(PASCO)
+        .arg("check")
+        .arg(&bad_utf8)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("UTF-8"),
+        "{out:?}"
+    );
+
+    // Oversized UTF-8 stdin batch straddling 64 KiB reports the size error without echoing data.
+    let mut child = Command::new(PASCO)
+        .args(["run", FARM, "--batch", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut payload = vec![b' '; pasco::frontend::MAX_SOURCE - 1];
+    payload.extend_from_slice("é".as_bytes());
+    let _ = child.stdin.take().unwrap().write_all(&payload);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Batch text exceeds 64 KiB"),
+        "{out:?}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

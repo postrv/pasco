@@ -1,5 +1,8 @@
 """Cross the same process and binary stream boundary as pasco evolve."""
 
+import importlib.util
+import io
+import os
 import struct
 import subprocess
 import sys
@@ -110,8 +113,62 @@ class Sandbox(unittest.TestCase):
         ]:
             self.refused(code)
         for wire in [b"\x04", packet(b""), packet(b"NOPE"), packet(REQUEST)[:-1],
-                     packet(REQUEST.ljust(8227, b"x"))]:
+                     packet(REQUEST.ljust(8227, b"x")), packet(b"PGQ")]:
             self.refused(guest(), wire)
+
+    def test_zero_page_memory_is_rejected(self):
+        self.refused(guest(memory="0", request="i32.const 0"))
+
+    def test_reject_directory_missing_symlink_and_fifo_without_hanging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "guest.wasm"
+            real.write_bytes(guest())
+            targets = [root, root / "missing.wasm"]
+            if hasattr(os, "symlink"):
+                link = root / "link.wasm"
+                os.symlink(real, link)
+                targets.append(link)
+            if hasattr(os, "mkfifo"):
+                fifo = root / "pipe.wasm"
+                os.mkfifo(fifo)
+                targets.append(fifo)
+            for target in targets:
+                result = subprocess.run(
+                    [sys.executable, "-I", RUNNER, target],
+                    input=packet(REQUEST), env={},
+                    capture_output=True, timeout=3, check=False,
+                )
+                self.assertEqual(result.returncode, 1, (target, result))
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_serve_handles_short_chunked_reads(self):
+        class OneByteStream:
+            def __init__(self, data):
+                self._buf = data
+                self._pos = 0
+
+            def read(self, size):
+                if self._pos >= len(self._buf) or size <= 0:
+                    return b""
+                chunk = self._buf[self._pos:self._pos + 1]
+                self._pos += 1
+                return chunk
+
+        out = io.BytesIO()
+        seen = []
+
+        def fake_exchange(msg):
+            seen.append(msg)
+            return b"" if len(seen) == 2 else PLAN
+
+        spec = importlib.util.spec_from_file_location("sandbox", RUNNER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.serve(fake_exchange, OneByteStream(packet(REQUEST) * 2), out)
+        self.assertEqual(seen, [REQUEST, REQUEST])
+        self.assertEqual(out.getvalue(), packet(PLAN) + packet(b""))
 
 
 if __name__ == "__main__":

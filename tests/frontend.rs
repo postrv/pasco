@@ -213,3 +213,125 @@ fn owner_only_runtime_services_cover_singletons_odd_widths_and_the_maximum() {
         ));
     }
 }
+
+#[test]
+fn verify_ceiling_and_frontend_adversarial_edge_cases() {
+    use pasco::frontend::{Diagnostic, MAX_VERIFY, Program, Span, compile_program};
+
+    // Exact MAX_VERIFY compiles for both graph and flock; MAX_VERIFY + 1 is rejected.
+    let flock = include_str!("../examples/flock.pasco");
+    assert!(compile(&FARM.replace("2000", &MAX_VERIFY.to_string())).is_ok());
+    let over = MAX_VERIFY + 1;
+    let err = compile(&FARM.replace("2000", &over.to_string())).unwrap_err();
+    assert!(err[0].message.contains("verify limit"), "{err:?}");
+    assert!(compile_program(&flock.replace("2000", &MAX_VERIFY.to_string())).is_ok());
+    let ferr = compile_program(&flock.replace("2000", &over.to_string())).unwrap_err();
+    assert!(ferr[0].message.contains("verify limit"), "{ferr:?}");
+    assert!(compile(&FARM.replace("2000", &usize::MAX.to_string())).is_err());
+
+    // Empty graph compiles, deploys, and runs with 0 fuel.
+    let empty = compile(
+        "service Empty<4> {
+            grant { fuel <= 0 cost oblivious domain owner { observe Extrema; quota 0 } }
+            graph { }
+            evolve { preserves exact_output improves work verify <= 0 }
+        }",
+    )
+    .unwrap();
+    assert_eq!(empty.cost(), Cost { work: 0, depth: 0 });
+    assert!(empty.outputs().is_empty());
+    let (batch, key) = RuntimeBatch::owned(vec![1, 2, 3, 4], Disclosure::Private).unwrap();
+    let svc = empty
+        .deploy_runtime(
+            &batch,
+            HostGrant {
+                owner: &key,
+                board: None,
+                max_fuel: 0,
+                max_verify: 0,
+            },
+        )
+        .unwrap();
+    assert!(svc.execute(&mut Fuel::new(0)).is_ok());
+
+    // Boundary widths for Sorted (64 allowed, 65 rejected) and TopK (64 allowed at 4096, 65 rejected).
+    let sorted_src = |w| {
+        let f = 64 * (16 * (w + 1));
+        format!(
+            "service S<{w}> {{
+                grant {{ fuel <= {f} cost oblivious domain owner {{ observe Sorted; quota 0 }} }}
+                graph {{ emit owner <- Sorted(batch) }}
+                evolve {{ preserves exact_output improves work verify <= 0 }}
+            }}"
+        )
+    };
+    assert!(compile(&sorted_src(64)).is_ok());
+    assert!(compile(&sorted_src(65)).is_err());
+
+    let topk_src = |k| {
+        let f = 64 * (16 * 4097);
+        format!(
+            "service T<4096> {{
+                grant {{ fuel <= {f} cost oblivious domain owner {{ observe Sorted; quota 0 }} }}
+                graph {{ emit owner <- TopK(batch, {k}) }}
+                evolve {{ preserves exact_output improves work verify <= 0 }}
+            }}"
+        )
+    };
+    assert!(compile(&topk_src(64)).is_ok());
+    assert!(compile(&topk_src(65)).is_err());
+
+    // Flock edge widths 1 and 4096 with exact minimum fuel (2*w - 1) vs (2*w - 2).
+    for width in [1usize, 4096] {
+        let need = 2 * width - 1;
+        let ok = format!(
+            "service F<Flock<{width}>> {{
+                grant {{ fuel <= {need} cost oblivious domain owner {{ observe MinSheepCanonical; quota 0 }} }}
+                graph {{ emit owner <- MinSheepCanonical(batch) }}
+                evolve {{ preserves exact_output improves depth verify <= 0 }}
+            }}"
+        );
+        assert!(matches!(compile_program(&ok), Ok(Program::Flock(_))));
+        let short = ok.replace(&format!("fuel <= {need}"), &format!("fuel <= {}", need - 1));
+        assert!(compile_program(&short).is_err());
+    }
+
+    // Theory depth boundaries: 32 steps allowed, 33 steps rejected; zero-step identity theory allowed.
+    let id_theory = format!("theory Id(x) from Extrema observe Extrema = x\n{FARM}");
+    assert!(compile(&id_theory.replace("Extrema(batch)", "Id(Extrema(batch))")).is_ok());
+    let mut chain = String::from("theory S1(x) from Extrema observe Extrema = Identity(x)\n");
+    for i in 2..=32 {
+        chain.push_str(&format!(
+            "theory S{i}(x) from Extrema observe Extrema = Identity(S{}(x))\n",
+            i - 1
+        ));
+    }
+    assert!(compile(&format!("{chain}{FARM}")).is_ok());
+    chain.push_str("theory S33(x) from Extrema observe Extrema = Identity(S32(x))\n");
+    assert!(compile(&format!("{chain}{FARM}")).is_err());
+
+    // Theory shadowing builtin or parameter `batch` must fail.
+    for bad in [
+        "theory Min(x) from Extrema observe MinWeight = Min(x)\n",
+        "theory Good(batch) from Extrema observe Difference = Diff(batch)\n",
+        "theory Bad(x) from Extrema observe MinWeight = Max(x)\n",
+    ] {
+        assert!(compile(&format!("{bad}{FARM}")).is_err(), "{bad}");
+    }
+
+    // Diagnostic::render handles mid-UTF-8 spans, CRLF, tabs, out-of-bounds spans, and empty source.
+    let utf8_src = "\tαβγ\r\n";
+    let diag = Diagnostic::new(Span { start: 1, end: 4 }, "mid-char span");
+    let rendered = diag.render("t.pasco", utf8_src);
+    assert!(rendered.contains("t.pasco:1:2: error: mid-char span"));
+    assert!(rendered.contains("\t^"));
+    let oob = Diagnostic::new(
+        Span {
+            start: 999,
+            end: 1200,
+        },
+        "oob",
+    )
+    .render("e.pasco", "");
+    assert!(oob.contains("e.pasco:1:1: error: oob"));
+}

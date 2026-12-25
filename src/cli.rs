@@ -8,7 +8,8 @@ pub use evolve::evolve;
 use pasco::contract::Value;
 use pasco::farm::{Disclosure, Noticeboard, RuntimeBatch};
 use pasco::frontend::{
-    CompiledFlock, CompiledService, HostGrant, MAX_SOURCE, Program, Role, compile_program,
+    CompiledFlock, CompiledService, Diagnostic, HostGrant, MAX_SOURCE, MAX_VERIFY, Program, Role,
+    Span, compile_program,
 };
 use pasco::logbook::Session;
 use pasco::selection::FlockSession;
@@ -20,10 +21,33 @@ use std::path::Path;
 use storage::Storage;
 
 pub fn load(path: &str) -> Result<Program, String> {
-    let mut source = String::new();
+    let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
+        .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() > MAX_SOURCE {
+        // Distinguish an oversized UTF-8 source cut mid-character by `take()`
+        // from genuinely invalid UTF-8 earlier in the file.
+        let valid_len = match std::str::from_utf8(&bytes) {
+            Ok(text) => text.floor_char_boundary(MAX_SOURCE),
+            Err(e) if e.error_len().is_none() && e.valid_up_to() + 4 > MAX_SOURCE => {
+                e.valid_up_to().min(MAX_SOURCE)
+            }
+            Err(_) => return Err(format!("{path}: stream did not contain valid UTF-8")),
+        };
+        let prefix = std::str::from_utf8(bytes.get(..valid_len).unwrap_or_default())
+            .map_err(|_| format!("{path}: stream did not contain valid UTF-8"))?;
+        let diag = Diagnostic::new(
+            Span {
+                start: prefix.len(),
+                end: prefix.len(),
+            },
+            "source exceeds 64 KiB",
+        );
+        return Err(diag.render(path, prefix));
+    }
+    let source = String::from_utf8(bytes)
+        .map_err(|_| format!("{path}: stream did not contain valid UTF-8"))?;
     compile_program(&source).map_err(|errors| {
         errors
             .iter()
@@ -82,20 +106,27 @@ fn role_name(role: Role) -> &'static str {
 }
 
 fn batch_text(args: &[String]) -> Result<String, String> {
-    let mut text = String::new();
-    if matches!(args,[arg] if arg=="-") {
+    if matches!(args, [arg] if arg == "-") {
+        let mut bytes = Vec::new();
         io::stdin()
             .lock()
             .take(MAX_SOURCE as u64 + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .map_err(|_| "Could not read batch from standard input.")?;
-    } else {
-        text = args.join(" ");
+        if bytes.len() > MAX_SOURCE {
+            return Err("Batch text exceeds 64 KiB.".into());
+        }
+        return String::from_utf8(bytes)
+            .map_err(|_| "Could not read batch from standard input.".into());
     }
-    if text.len() > MAX_SOURCE {
+    let total = args
+        .iter()
+        .map(String::len)
+        .try_fold(args.len().saturating_sub(1), usize::checked_add);
+    if total.is_none_or(|n| n > MAX_SOURCE) {
         return Err("Batch text exceeds 64 KiB.".into());
     }
-    Ok(text)
+    Ok(args.join(" "))
 }
 
 fn flock(args: &[String], width: usize) -> Result<RuntimeFlock, String> {
@@ -272,7 +303,7 @@ fn with_service<T>(
             owner: &owner,
             board: board.as_ref(),
             max_fuel: source.fuel_limit(),
-            max_verify: source.policy().max_verify,
+            max_verify: source.policy().max_verify.min(MAX_VERIFY),
         },
         saved,
     )?;

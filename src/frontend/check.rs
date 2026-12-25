@@ -2,7 +2,7 @@
 //! A resolved name carries its original node index, observation and level.
 
 use super::parser::{Domain as Declaration, Expr, ExprKind, Source, Spanned, Stmt};
-use super::{CompiledService, Diagnostic, Domain, LocatedNode, Output, Role, Span};
+use super::{CompiledService, Diagnostic, Domain, LocatedNode, MAX_VERIFY, Output, Role, Span};
 use crate::contract::{CostMode, Observation, Projection};
 use crate::evolution::{Cost, GraphPolicy};
 use crate::graph::{InfoClass, MAX_NODES, MAX_OUTPUTS, wire::GraphNode};
@@ -252,7 +252,7 @@ impl<'a> Graph<'a> {
                         .report(Diagnostic::new(span, "invalid rank or batch width"));
                     return None;
                 };
-                self.cost.work += cost.work;
+                self.cost.work = self.cost.work.saturating_add(cost.work);
                 if self.cost.work > self.fuel.value {
                     self.errors.report(
                         Diagnostic::new(
@@ -409,6 +409,12 @@ pub(super) fn check(source: Source) -> Result<CompiledService, Vec<Diagnostic>> 
             "private batches require cost oblivious",
         ));
     }
+    if source.verify.value > MAX_VERIFY {
+        errors.report(Diagnostic::new(
+            source.verify.span,
+            format!("verify limit cannot exceed {MAX_VERIFY}"),
+        ));
+    }
     let mut roles = Roles::default();
     for declaration in &source.domains {
         roles.declare(declaration, &mut errors);
@@ -502,6 +508,60 @@ fn frontend_yard_policy() {
     assert!(second.over_quota);
     assert!((second.combined == InfoClass::Difference) == (k != l));
     assert!(second.permitted == (k == 10 && l == 10));
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn frontend_classify_any_observation() {
+    use crate::contract::Scalar;
+    let scalar = || match kani::any::<u8>() % 3 {
+        0 => Scalar::Min,
+        1 => Scalar::Max,
+        _ => Scalar::Diff,
+    };
+    let observation = || {
+        let a: u16 = kani::any();
+        let b: u16 = kani::any();
+        match kani::any::<u8>() % 12 {
+            0 => Observation::Extrema,
+            1 => Observation::Sorted,
+            2 => Observation::OrderStatistic(a),
+            3 => Observation::CountAtLeast(a),
+            4 => Observation::SumClamped,
+            5 => Observation::MinWeight,
+            6 => Observation::MaxWeight,
+            7 => Observation::Difference,
+            8 => Observation::SpreadFlag(a),
+            9 => Observation::WithinRange(a),
+            10 => Observation::SpreadBucket(a),
+            11 => Observation::SpreadBand {
+                at_least: a,
+                below: b,
+            },
+            _ => Observation::Pair(scalar(), scalar()),
+        }
+    };
+    let prev = InfoClass::of(observation());
+    let obs = observation();
+    let ceiling = observation();
+    let role = if kani::any() { Role::Owner } else { Role::Yard };
+    let posts: usize = kani::any();
+    let quota: usize = kani::any();
+    let out = classify(prev, obs, ceiling, role, posts, quota);
+    assert!(prev.is_within(out.combined));
+    assert!(InfoClass::of(obs).is_within(out.combined));
+    if out.permitted {
+        assert!(out.combined.is_within(InfoClass::of(ceiling)));
+        if role == Role::Yard {
+            assert!(obs == REVIEW);
+        }
+    }
+    if role == Role::Yard && posts >= 1 {
+        assert!(out.over_quota);
+    }
+    if role == Role::Owner {
+        assert!(!out.over_quota);
+    }
 }
 
 #[cfg(test)]

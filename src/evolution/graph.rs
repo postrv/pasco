@@ -2,7 +2,7 @@
 //! budget. Only canonical construction proofs cross the upgrade boundary.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::ledger::Ledger;
 use super::{
@@ -15,6 +15,19 @@ use crate::proof::{ProofError, VerifyFuel, reserved};
 use crate::{Arena, Fuel, contract::Value};
 
 const AUDIT_WINDOW: usize = 32;
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_scope() -> Result<u64, Rejected> {
+    let mut current = NEXT_SCOPE.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).ok_or(Rejected::EpochExhausted)?;
+        match NEXT_SCOPE.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphPolicy {
@@ -41,18 +54,18 @@ impl Default for GraphPolicy {
 /// An output index is meaningful only within its originating service and epoch.
 #[derive(Clone)]
 pub struct GraphSlot {
-    scope: Arc<()>,
+    scope: u64,
     pub(crate) id: OutputId,
 }
 
 pub struct ServiceValues {
-    scope: Arc<()>,
+    scope: u64,
     values: GraphValues,
 }
 
 impl ServiceValues {
     pub fn get(&self, slot: &GraphSlot) -> Option<Value> {
-        if !Arc::ptr_eq(&self.scope, &slot.scope) {
+        if self.scope != slot.scope {
             return None;
         }
         self.values.get(slot.id)
@@ -65,7 +78,7 @@ pub struct GraphService<const N: usize> {
     ledger: Ledger,
     refused: VecDeque<RefusedProposal>,
     farm: bool,
-    scope: Arc<()>,
+    scope: u64,
 }
 
 impl<const N: usize> GraphService<N> {
@@ -86,6 +99,7 @@ impl<const N: usize> GraphService<N> {
         refused
             .try_reserve_exact(AUDIT_WINDOW)
             .map_err(|_| ProofError::AllocationFailed)?;
+        let scope = fresh_scope()?;
         ledger.push(record);
         Ok(Self {
             state: Deployment::new(graph, limit, policy.objective, ExactObservational),
@@ -93,7 +107,7 @@ impl<const N: usize> GraphService<N> {
             ledger,
             refused,
             farm,
-            scope: Arc::new(()),
+            scope,
         })
     }
 
@@ -142,7 +156,7 @@ impl<const N: usize> GraphService<N> {
 
     pub fn slot(&self, index: usize) -> Option<GraphSlot> {
         Some(GraphSlot {
-            scope: Arc::clone(&self.scope),
+            scope: self.scope,
             id: self.active().output_id(index)?,
         })
     }
@@ -168,7 +182,7 @@ impl<const N: usize> GraphService<N> {
         fuel: &mut Fuel,
     ) -> Result<ServiceValues, GraphError> {
         Ok(ServiceValues {
-            scope: Arc::clone(&self.scope),
+            scope: self.scope,
             values: self.active().execute(input, arena, fuel)?,
         })
     }
@@ -228,11 +242,12 @@ impl<const N: usize> GraphService<N> {
         }
         let snapshot = next.snapshot(self.policy, self.farm)?;
         let record = self.prepare(Action::Migrate, next.cost(), &snapshot)?;
+        let scope = fresh_scope()?;
         Ok(GraphMigrationPermit {
             service: self,
             next,
             record,
-            scope: Arc::new(()),
+            scope,
         })
     }
 
@@ -326,7 +341,7 @@ pub struct GraphMigrationPermit<'a, const N: usize> {
     service: &'a mut GraphService<N>,
     next: ContractGraph<N>,
     record: Record,
-    scope: Arc<()>,
+    scope: u64,
 }
 
 impl<const N: usize> GraphMigrationPermit<'_, N> {

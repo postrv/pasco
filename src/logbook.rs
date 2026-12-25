@@ -6,11 +6,13 @@ use crate::evolution::{Action, COMPACT_RECORD_BYTES, Declined, MAX_RECORDS, Reco
 use crate::farm::RuntimeBatch;
 use crate::frontend::{CompiledService, HostGrant, RuntimeService};
 use crate::graph::wire::GraphHead;
-use crate::proof::VerifyFuel;
+use crate::proof::{VerifyFuel, reserved};
 
 const MAGIC: &[u8; 4] = b"PLB1";
 const MAX_EVENT: usize = 8192;
 pub const MAX_BYTES: usize = 4 + 32 + 2 + MAX_RECORDS * (COMPACT_RECORD_BYTES + 4 + MAX_EVENT) + 32;
+/// Cumulative verification budget cap across all replayed records in one archive.
+pub const MAX_REPLAY_VERIFY: usize = 2_000_000;
 const BAD: &str = "Invalid logbook format.";
 const MISMATCH: &str = "Logbook record differs from replay.";
 
@@ -57,10 +59,13 @@ pub(crate) fn parse(bytes: &[u8], expected: Digest) -> Result<Vec<Entry<'_>>, &'
     if !(1..=MAX_RECORDS).contains(&count) {
         return Err(BAD);
     }
-    let mut entries = Vec::with_capacity(count);
+    let mut entries = reserved(count).map_err(|_| BAD)?;
     for _ in 0..count {
         let header = take(&mut body, COMPACT_RECORD_BYTES)?;
-        let length = u32::from_le_bytes(take(&mut body, 4)?.try_into().map_err(|_| BAD)?) as usize;
+        let length = usize::try_from(u32::from_le_bytes(
+            take(&mut body, 4)?.try_into().map_err(|_| BAD)?,
+        ))
+        .map_err(|_| BAD)?;
         if length > MAX_EVENT {
             return Err(BAD);
         }
@@ -85,16 +90,18 @@ impl Archive {
         if records.is_empty() || self.frames.len() != records.len() || records.len() > MAX_RECORDS {
             return Err(MISMATCH);
         }
+        let count = u16::try_from(records.len()).map_err(|_| MISMATCH)?;
         let mut bytes = Vec::new();
         bytes.extend(MAGIC);
         bytes.extend(self.source.as_bytes());
-        bytes.extend((records.len() as u16).to_le_bytes());
+        bytes.extend(count.to_le_bytes());
         for (record, frame) in records.iter().zip(&self.frames) {
             if frame.len() > MAX_EVENT || record.canonical_bytes().len() != COMPACT_RECORD_BYTES {
                 return Err(BAD);
             }
+            let frame_len = u32::try_from(frame.len()).map_err(|_| BAD)?;
             bytes.extend(record.canonical_bytes());
-            bytes.extend((frame.len() as u32).to_le_bytes());
+            bytes.extend(frame_len.to_le_bytes());
             bytes.extend(frame);
         }
         bytes.extend(sha256(&bytes).as_bytes());
@@ -116,6 +123,7 @@ impl<'a> Session<'a> {
         host: HostGrant<'_>,
         saved: Option<&[u8]>,
     ) -> Result<Self, &'static str> {
+        let host_verify = host.max_verify;
         let service = source
             .deploy_runtime(input, host)
             .map_err(|_| "Deployment declined.")?;
@@ -143,6 +151,9 @@ impl<'a> Session<'a> {
         };
         if let Some(bytes) = saved {
             let entries = parse(bytes, source_id)?;
+            let per_entry = source.policy().max_verify.min(host_verify);
+            let mut replay_budget =
+                VerifyFuel::new(per_entry.saturating_mul(MAX_RECORDS).min(MAX_REPLAY_VERIFY));
             for (index, entry) in entries.into_iter().enumerate() {
                 match entry.header.get(4).copied() {
                     Some(x) if x == Action::Deploy as u8 && index == 0 => {
@@ -151,15 +162,21 @@ impl<'a> Session<'a> {
                         }
                     }
                     Some(x) if x == Action::Upgrade as u8 && index > 0 => {
-                        let mut budget = VerifyFuel::new(source.policy().max_verify);
+                        let allowance = replay_budget.remaining().min(per_entry);
+                        let mut budget = VerifyFuel::new(allowance);
                         session
                             .try_upgrade(&mut budget, entry.frame)
+                            .map_err(|_| "Logbook upgrade declined.")?;
+                        replay_budget
+                            .reserve(&[allowance - budget.remaining()])
                             .map_err(|_| "Logbook upgrade declined.")?;
                     }
                     Some(x)
                         if x == Action::Rollback as u8 && index > 0 && entry.frame.is_empty() =>
                     {
-                        session.rollback()?;
+                        session
+                            .rollback()
+                            .map_err(|_| "Logbook rollback declined.")?;
                     }
                     _ => return Err(BAD),
                 }

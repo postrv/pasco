@@ -56,10 +56,96 @@ class Agents(unittest.TestCase):
         done = model("""print('{"choice":0}')""")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("attempts 0", done.stdout)
-        for reply in ['{"choice":42}', '{"choice":true}', '{"choice":1,"frame":"00"}', "PGR1"]:
+        for reply in [
+            '{"choice":42}',
+            '{"choice":true}',
+            '{"choice":-1}',
+            '{"choice":1.0}',
+            '{"choice":"1"}',
+            '{"choice":null}',
+            "{}",
+            '{"choice":1,"frame":"00"}',
+            "PGR1",
+        ]:
             result = model("import sys; print(sys.argv[1])", reply)
             self.assertNotEqual(result.returncode, 0, result)
             self.assertNotIn("revision 2", result.stdout)
+
+    def test_adapter_bounds_helper_model_floods_and_bad_args(self):
+        # Flood stdout from model: bounded pipe kills child without writing /tmp or traceback.
+        flood = subprocess.run(
+            [
+                sys.executable, "-I", ADAPTER, "--helper", SEARCH,
+                "--model-timeout", "2", "--",
+                sys.executable, "-I", "-c", "import sys; sys.stdout.write('x' * 50000)",
+            ],
+            input=b"", capture_output=True, timeout=5,
+        )
+        self.assertEqual(flood.returncode, 0)  # empty stdin exits cleanly without invoking model
+        flood_evolve = model("import sys; sys.stdout.write('x' * 50000)")
+        self.assertNotEqual(flood_evolve.returncode, 0, flood_evolve)
+        self.assertNotIn("revision 2", flood_evolve.stdout)
+
+        # Model timeout stops cleanly without traceback.
+        slow = evolve(
+            sys.executable, "-I", ADAPTER, "--helper", SEARCH,
+            "--model-timeout", "0.2", "--",
+            sys.executable, "-I", "-c", "import time; time.sleep(5)",
+        )
+        self.assertNotEqual(slow.returncode, 0, slow)
+        self.assertNotIn("revision 2", slow.stdout)
+
+        # Malformed helper JSON (null, list, non-dict choice, duplicate id, id=0, bad hex, wrong head)
+        # must fail cleanly without a Python traceback.
+        import struct
+        plan = struct.pack("<4sHQ32sBBI", b"PGR1", 1, 1, bytes(32), 0, 0, 0)
+        req = struct.pack("<4sBBQQQI", b"PGQ1", 0, 3, 1, 0, 2000, 8192) + plan
+        framed = len(req).to_bytes(4, "little") + req
+        bad_menus = [
+            "null",
+            "[]",
+            "123",
+            '{"choices":"nope"}',
+            '{"choices":[123]}',
+            '{"choices":[{"id":0,"frame":"00"}]}',
+            '{"choices":[{"id":1,"frame":"00"},{"id":1,"frame":"00"}]}',
+            '{"choices":[{"id":1,"frame":"not-hex"}]}',
+            '{"choices":[{"id":1,"frame":"' + ("00" * 52) + '"}]}',
+        ]
+        for menu in bad_menus:
+            helper_cmd = (
+                f"import sys; sys.stdin.buffer.read(); sys.stdout.write({menu!r})"
+            )
+            # Invoke adapter directly using a fake helper script via temp executable.
+            import os, tempfile
+            with tempfile.TemporaryDirectory() as td:
+                fake_helper = Path(td) / "helper.py"
+                fake_helper.write_text(f"#!{sys.executable}\n{helper_cmd}\n")
+                os.chmod(fake_helper, 0o700)
+                proc = subprocess.run(
+                    [
+                        sys.executable, "-I", ADAPTER, "--helper", str(fake_helper), "--",
+                        sys.executable, "-I", "-c", 'print(\'{"choice":1}\')',
+                    ],
+                    input=framed, capture_output=True, timeout=5,
+                )
+                self.assertEqual(proc.returncode, 1, (menu, proc))
+                self.assertEqual(proc.stdout, b"")
+                self.assertNotIn(b"Traceback", proc.stderr)
+
+        # Invalid CLI arguments to adapter.
+        for bad_args in [
+            ["--helper", str(SEARCH)],
+            ["--helper", str(SEARCH), "--model-timeout", "0", "--", sys.executable],
+            ["--helper", str(SEARCH), "--model-timeout", "nan", "--", sys.executable],
+            ["--helper", str(SEARCH), "--model-timeout", "3601", "--", sys.executable],
+        ]:
+            proc = subprocess.run(
+                [sys.executable, "-I", ADAPTER, *bad_args],
+                input=b"", capture_output=True, timeout=5,
+            )
+            self.assertNotEqual(proc.returncode, 0, bad_args)
+            self.assertNotIn(b"Traceback", proc.stderr)
 
     @unittest.skipUnless(GUEST.exists() and PYTHON.exists(), "build the sandbox guest first")
     def test_guest_reaches_the_native_head(self):

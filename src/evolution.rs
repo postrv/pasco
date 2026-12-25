@@ -286,3 +286,30 @@ impl<P, E, A> EpochPermit<'_, P, E, A> {
         self.service.epoch = self.epoch;
     }
 }
+
+#[cfg(kani)]
+#[kani::proof]
+fn cost_improvement_is_strict_partial_order() {
+    let cost = || Cost {
+        work: kani::any(),
+        depth: kani::any(),
+    };
+    let a = cost();
+    let b = cost();
+    let c = cost();
+    let obj = match kani::any::<u8>() % 3 {
+        0 => CostImprovement::Work,
+        1 => CostImprovement::Depth,
+        _ => CostImprovement::Pareto,
+    };
+    // Irreflexive: a no-op cost change is never accepted.
+    assert!(!obj.accepts(a, a));
+    // Asymmetric: no 2-cycle of accepted cost changes.
+    if obj.accepts(a, b) {
+        assert!(!obj.accepts(b, a));
+    }
+    // Transitive: composing accepted improvements stays an improvement.
+    if obj.accepts(a, b) && obj.accepts(b, c) {
+        assert!(obj.accepts(a, c));
+    }
+}

@@ -45,6 +45,52 @@ fn units(bytes: &mut &[u8]) -> Result<usize, ProofError> {
     usize::try_from(u64::from_le_bytes(take(bytes)?)).map_err(|_| TooLarge)
 }
 
+struct HeaderFields {
+    previous: Decision,
+    objective: CostImprovement,
+    cost: Cost,
+    max_verify: usize,
+    max_bytes: usize,
+}
+
+fn decode_header(bytes: &mut &[u8]) -> Result<HeaderFields, ProofError> {
+    if bytes.len() > MAX_REQUEST {
+        return Err(TooLarge);
+    }
+    if &take::<4>(bytes)? != MAGIC {
+        return Err(InvalidFrame);
+    }
+    let [status, rule] = take(bytes)?;
+    let previous = match status {
+        0 => Decision::Initial,
+        1 => Decision::Accepted,
+        2 => Decision::Declined,
+        _ => return Err(InvalidFrame),
+    };
+    let objective = match rule {
+        1 => CostImprovement::Work,
+        2 => CostImprovement::Depth,
+        3 => CostImprovement::Pareto,
+        _ => return Err(InvalidFrame),
+    };
+    let cost = Cost {
+        work: units(bytes)?,
+        depth: units(bytes)?,
+    };
+    let max_verify = units(bytes)?;
+    let max_bytes = usize::try_from(u32::from_le_bytes(take(bytes)?)).map_err(|_| TooLarge)?;
+    if max_bytes > MAX_FRAME {
+        return Err(TooLarge);
+    }
+    Ok(HeaderFields {
+        previous,
+        objective,
+        cost,
+        max_verify,
+        max_bytes,
+    })
+}
+
 impl Request {
     pub fn encode(&self) -> Result<Vec<u8>, ProofError> {
         if self.max_bytes > MAX_FRAME {
@@ -66,48 +112,21 @@ impl Request {
         for n in [self.cost.work, self.cost.depth, self.max_verify] {
             bytes.extend((n as u64).to_le_bytes());
         }
-        bytes.extend((self.max_bytes as u32).to_le_bytes());
+        let max_bytes = u32::try_from(self.max_bytes).map_err(|_| TooLarge)?;
+        bytes.extend(max_bytes.to_le_bytes());
         bytes.extend_from_slice(&plan);
         Ok(bytes)
     }
 
     pub fn decode(mut bytes: &[u8]) -> Result<Self, ProofError> {
-        if bytes.len() > MAX_REQUEST {
-            return Err(TooLarge);
-        }
-        if &take::<4>(&mut bytes)? != MAGIC {
-            return Err(InvalidFrame);
-        }
-        let [status, rule] = take(&mut bytes)?;
-        let previous = match status {
-            0 => Decision::Initial,
-            1 => Decision::Accepted,
-            2 => Decision::Declined,
-            _ => return Err(InvalidFrame),
-        };
-        let objective = match rule {
-            1 => CostImprovement::Work,
-            2 => CostImprovement::Depth,
-            3 => CostImprovement::Pareto,
-            _ => return Err(InvalidFrame),
-        };
-        let cost = Cost {
-            work: units(&mut bytes)?,
-            depth: units(&mut bytes)?,
-        };
-        let max_verify = units(&mut bytes)?;
-        let max_bytes =
-            usize::try_from(u32::from_le_bytes(take(&mut bytes)?)).map_err(|_| TooLarge)?;
-        if max_bytes > MAX_FRAME {
-            return Err(TooLarge);
-        }
+        let header = decode_header(&mut bytes)?;
         let (width, head, plan) = wire::decode_snapshot(bytes)?;
         Ok(Self {
-            previous,
-            objective,
-            cost,
-            max_verify,
-            max_bytes,
+            previous: header.previous,
+            objective: header.objective,
+            cost: header.cost,
+            max_verify: header.max_verify,
+            max_bytes: header.max_bytes,
             width,
             head,
             plan,
@@ -204,7 +223,8 @@ pub fn serve_with(
         if frame.len() > request.max_bytes {
             return Err(protocol_error(TooLarge));
         }
-        writer.write_all(&(frame.len() as u32).to_le_bytes())?;
+        let frame_len = u32::try_from(frame.len()).map_err(|_| protocol_error(TooLarge))?;
+        writer.write_all(&frame_len.to_le_bytes())?;
         writer.write_all(&frame)?;
         writer.flush()?;
     }
@@ -401,5 +421,79 @@ mod tests {
         serve(bytes.as_slice(), &mut output).unwrap();
         assert_eq!(&output[..4], &79u32.to_le_bytes());
         assert_eq!(output.len(), 83);
+        assert_eq!(
+            protocol_error(ProofError::AllocationFailed).kind(),
+            ErrorKind::OutOfMemory
+        );
+    }
+
+    #[test]
+    fn request_bounds_reject_max_frame_plus_one_and_oversized_length_prefix() {
+        let mut request = farm();
+        request.max_bytes = MAX_FRAME;
+        let encoded = request.encode().unwrap();
+        assert_eq!(Request::decode(&encoded).unwrap().max_bytes, MAX_FRAME);
+
+        // Mutate max_bytes to MAX_FRAME + 1 in the wire header.
+        let mut over = encoded.clone();
+        over[30..34].copy_from_slice(&((MAX_FRAME as u32) + 1).to_le_bytes());
+        assert_eq!(Request::decode(&over), Err(TooLarge));
+
+        // Stream length prefix just below minimum (HEADER + wire::HEADER - 1) and above MAX_REQUEST.
+        for len in [(HEADER + wire::HEADER - 1) as u32, (MAX_REQUEST as u32) + 1] {
+            let mut framed = len.to_le_bytes().to_vec();
+            framed.extend_from_slice(&encoded);
+            let err = serve(framed.as_slice(), &mut Vec::new()).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidData);
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn pgq1_header_decode_preflight() {
+        let magic: [u8; 4] = kani::any();
+        let status: u8 = kani::any();
+        let rule: u8 = kani::any();
+        let work: u64 = kani::any();
+        let depth: u64 = kani::any();
+        let max_verify: u64 = kani::any();
+        let max_bytes: u32 = kani::any();
+        let short: bool = kani::any();
+        let mut frame = [0u8; HEADER];
+        frame[..4].copy_from_slice(&magic);
+        frame[4] = status;
+        frame[5] = rule;
+        frame[6..14].copy_from_slice(&work.to_le_bytes());
+        frame[14..22].copy_from_slice(&depth.to_le_bytes());
+        frame[22..30].copy_from_slice(&max_verify.to_le_bytes());
+        frame[30..34].copy_from_slice(&max_bytes.to_le_bytes());
+
+        let mut slice = if short {
+            &frame[..HEADER - 1]
+        } else {
+            &frame[..]
+        };
+        let decoded = decode_header(&mut slice);
+        let valid_units = usize::try_from(work).is_ok()
+            && usize::try_from(depth).is_ok()
+            && usize::try_from(max_verify).is_ok()
+            && usize::try_from(max_bytes).is_ok_and(|n| n <= MAX_FRAME);
+        let valid = !short
+            && u32::from_le_bytes(magic) == u32::from_le_bytes(*MAGIC)
+            && status <= 2
+            && (1..=3).contains(&rule)
+            && valid_units;
+        assert!(decoded.is_ok() == valid);
+        if let Ok(hdr) = decoded {
+            assert!(slice.is_empty());
+            assert!(hdr.cost.work == work as usize);
+            assert!(hdr.cost.depth == depth as usize);
+            assert!(hdr.max_verify == max_verify as usize);
+            assert!(hdr.max_bytes == max_bytes as usize);
+        }
     }
 }

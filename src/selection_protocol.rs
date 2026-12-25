@@ -95,9 +95,11 @@ impl Request {
         for value in [self.cost.work, self.cost.depth, self.max_verify] {
             out.extend((value as u64).to_le_bytes());
         }
-        out.extend((self.max_bytes as u32).to_le_bytes());
+        let max_bytes = u32::try_from(self.max_bytes).map_err(|_| TooLarge)?;
+        let lemma_count = u8::try_from(self.lemmas.len()).map_err(|_| TooLarge)?;
+        out.extend(max_bytes.to_le_bytes());
         put_head(&mut out, self.head);
-        out.push(self.lemmas.len() as u8);
+        out.push(lemma_count);
         for digest in &self.lemmas {
             out.extend(digest.as_bytes());
         }
@@ -283,6 +285,9 @@ pub fn decode_reply(mut bytes: &[u8], expected: GraphHead) -> Result<(Kind, &[u8
 }
 
 fn invalid(reason: ProofError) -> io::Error {
+    if reason == ProofError::AllocationFailed {
+        return io::ErrorKind::OutOfMemory.into();
+    }
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!("invalid selection message ({reason:?})"),
@@ -302,7 +307,8 @@ pub fn serve(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
         reader.read_exact(&mut rest)?;
         let [a] = first;
         let [b, c, d] = rest;
-        let size = u32::from_le_bytes([a, b, c, d]) as usize;
+        let size =
+            usize::try_from(u32::from_le_bytes([a, b, c, d])).map_err(|_| invalid(TooLarge))?;
         if !(REQUEST_HEADER + wire::HEADER..=MAX_REQUEST).contains(&size) {
             return Err(invalid(InvalidFrame));
         }
@@ -314,7 +320,8 @@ pub fn serve(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
             writer.write_all(&[0; 4])?;
             return writer.flush();
         };
-        writer.write_all(&(reply.len() as u32).to_le_bytes())?;
+        let reply_len = u32::try_from(reply.len()).map_err(|_| invalid(TooLarge))?;
+        writer.write_all(&reply_len.to_le_bytes())?;
         writer.write_all(&reply)?;
         writer.flush()?;
     }
@@ -486,6 +493,93 @@ mod tests {
 
         for stream in [&[0; 3][..], &[255; 4], &(MAX_REQUEST as u32).to_le_bytes()] {
             assert!(serve(stream, Vec::new()).is_err());
+        }
+        assert_eq!(
+            invalid(ProofError::AllocationFailed).kind(),
+            io::ErrorKind::OutOfMemory
+        );
+    }
+
+    #[test]
+    fn selection_request_and_reply_reject_bounds_and_kind_mismatches() {
+        let req = request(&deploy::<MinSheepIndependent>(8));
+        // Over MAX_LEMMAS fails encode and decode.
+        let mut too_many = req.clone();
+        too_many.lemmas = vec![Digest::ZERO; MAX_LEMMAS + 1];
+        assert_eq!(too_many.encode(), Err(TooLarge));
+
+        // Corrupt lemma count byte to MAX_LEMMAS + 1 on the wire.
+        let mut wire_over = req.encode().unwrap();
+        wire_over[REQUEST_HEADER - 1] = (MAX_LEMMAS + 1) as u8;
+        assert_eq!(Request::decode(&wire_over), Err(TooLarge));
+
+        // Corrupt inner snapshot kind byte from Upgrade(1) to Lemma(3).
+        let mut wrong_snap = req.encode().unwrap();
+        wrong_snap[REQUEST_HEADER + 4] = 3;
+        assert_eq!(Request::decode(&wrong_snap), Err(InvalidFrame));
+
+        // Oversized reply frame fails encode_reply and decode_reply.
+        assert_eq!(
+            encode_reply(req.head, Kind::Upgrade, &vec![0; wire::MAX_FRAME + 1]),
+            Err(TooLarge)
+        );
+        assert_eq!(
+            decode_reply(&vec![0; REPLY_HEADER + wire::MAX_FRAME + 1], req.head),
+            Err(TooLarge)
+        );
+        // Truncated inner NLG1 header in PSR1 fails cleanly.
+        let short = encode_reply(req.head, Kind::Upgrade, b"NLG1\x01").unwrap();
+        assert_eq!(decode_reply(&short, req.head), Err(InvalidFrame));
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn psr1_reply_envelope_preflight() {
+        let magic: [u8; 4] = kani::any();
+        let revision: u64 = kani::any();
+        let expected_rev: u64 = kani::any();
+        let digest_byte: u8 = kani::any();
+        let expected_byte: u8 = kani::any();
+        let outer_tag: u8 = kani::any();
+        let inner_magic: [u8; 4] = kani::any();
+        let inner_tag: u8 = kani::any();
+        let short: bool = kani::any();
+
+        let mut buf = [0u8; REPLY_HEADER + wire::HEADER];
+        buf[..4].copy_from_slice(&magic);
+        buf[4..12].copy_from_slice(&revision.to_le_bytes());
+        buf[12] = digest_byte;
+        buf[44] = outer_tag;
+        buf[45..49].copy_from_slice(&inner_magic);
+        buf[49] = inner_tag;
+
+        let mut expected_digest = [0u8; 32];
+        expected_digest[0] = expected_byte;
+        let expected = GraphHead {
+            revision: expected_rev,
+            digest: Digest::from_bytes(expected_digest),
+        };
+        let slice = if short {
+            &buf[..REPLY_HEADER + wire::HEADER - 1]
+        } else {
+            &buf[..]
+        };
+        let decoded = decode_reply(slice, expected);
+        let valid_magic = u32::from_le_bytes(magic) == u32::from_le_bytes(*b"PSR1");
+        let valid_head = revision == expected_rev && digest_byte == expected_byte;
+        let valid_tag = outer_tag == 1 || outer_tag == 3;
+        let valid_inner = !short
+            && u32::from_le_bytes(inner_magic) == u32::from_le_bytes(*b"NLG1")
+            && inner_tag == outer_tag;
+        assert!(decoded.is_ok() == (valid_magic && valid_head && valid_tag && valid_inner));
+        if let Ok((kind, inner)) = decoded {
+            assert!(inner.len() == wire::HEADER);
+            assert!((kind == Kind::Upgrade) == (outer_tag == 1));
+            assert!((kind == Kind::Lemma) == (outer_tag == 3));
         }
     }
 }

@@ -214,13 +214,13 @@ impl<C: SelectionContract, const N: usize> ProofService<C, N> {
         if let Some(id) = self.lemmas.iter().position(|old| {
             old.digest() == lemma.digest() && old.canonical_bytes() == lemma.canonical_bytes()
         }) {
-            return Ok(id as u16);
+            return u16::try_from(id).map_err(|_| Rejected::LemmaTableFull);
         }
         if self.lemmas.len() >= MAX_LEMMAS {
             return Err(Rejected::LemmaTableFull);
         }
         let record = self.prepare(Action::RegisterLemma, self.cost(), lemma.canonical_bytes())?;
-        let id = self.lemmas.len() as u16;
+        let id = u16::try_from(self.lemmas.len()).map_err(|_| Rejected::LemmaTableFull)?;
         self.lemmas.push(lemma);
         self.ledger.push(record);
         Ok(id)

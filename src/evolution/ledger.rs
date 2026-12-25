@@ -12,8 +12,12 @@ pub const MAX_RECORDS: usize = 128;
 pub const COMPACT_RECORD_BYTES: usize = 6 + 8 * 8 + 32 + 32;
 const RECORD_PREFIX: usize = COMPACT_RECORD_BYTES;
 
-/// Maximum encoded proof tail per submission and total canonical bytes
-/// across the service history. Owners may tighten either ceiling.
+/// Maximum encoded proof bytes per submission and total canonical bytes
+/// across the service history. In `ProofService` this caps the proof tail
+/// (up to 8 KiB when retaining frames, up to `MAX_FRAME` in compact mode);
+/// in `GraphPolicy` and `FlockSession` it caps the complete inner proposal
+/// frame (and `PLB1` logbooks cap each stored frame at 8 KiB). Owners may
+/// tighten either ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProofLimits {
     pub max_proof_bytes: usize,
@@ -81,6 +85,38 @@ pub(super) struct Ledger {
     limits: ProofLimits,
     retain_frames: bool,
     records: Vec<Record>,
+}
+
+fn admit_size(
+    count: usize,
+    used_bytes: usize,
+    action: Action,
+    payload_len: usize,
+    anchor_bytes: usize,
+    has_replacement: bool,
+    max_ledger_bytes: usize,
+) -> Result<usize, Rejected> {
+    if count >= MAX_RECORDS
+        || (matches!(action, Action::Upgrade | Action::RegisterLemma) && count == MAX_RECORDS - 1)
+    {
+        return Err(Rejected::LedgerFull);
+    }
+    // Compact recovery needs one header. In full mode a rollback
+    // repeats the anchor schedule with the same encoded length.
+    let needs_rollback =
+        action == Action::Upgrade || (action == Action::RegisterLemma && has_replacement);
+    let headroom = if needs_rollback { anchor_bytes } else { 0 };
+    let size = RECORD_PREFIX
+        .checked_add(payload_len)
+        .ok_or(Rejected::LedgerFull)?;
+    if used_bytes
+        .checked_add(size)
+        .and_then(|n| n.checked_add(headroom))
+        .is_none_or(|n| n > max_ledger_bytes)
+    {
+        return Err(Rejected::LedgerFull);
+    }
+    Ok(size)
 }
 
 impl Ledger {
@@ -170,26 +206,9 @@ impl Ledger {
         has_replacement: bool,
     ) -> Result<Record, Rejected> {
         let parent = self.revision();
-        if self.records.len() >= MAX_RECORDS
-            || (matches!(action, Action::Upgrade | Action::RegisterLemma)
-                && self.records.len() == MAX_RECORDS - 1)
-        {
-            return Err(Rejected::LedgerFull);
-        }
-        let epoch = if action == Action::Migrate {
-            epoch.checked_add(1).ok_or(Rejected::EpochExhausted)?
-        } else {
-            epoch
-        };
-        let anchor = match action {
-            Action::Deploy | Action::Migrate => parent + 1,
-            _ => self.records.last().ok_or(Rejected::NoReplacement)?.anchor,
-        };
-        // Compact recovery needs one header. In full mode a rollback
-        // repeats the anchor schedule with the same encoded length.
         let needs_rollback =
             action == Action::Upgrade || (action == Action::RegisterLemma && has_replacement);
-        let headroom = if needs_rollback {
+        let anchor_bytes = if needs_rollback {
             self.records
                 .iter()
                 .rev()
@@ -201,17 +220,24 @@ impl Ledger {
             0
         };
         let payload_len = if self.retain_frames { frame.len() } else { 0 };
-        let size = RECORD_PREFIX
-            .checked_add(payload_len)
-            .ok_or(Rejected::LedgerFull)?;
-        if self
-            .ledger_bytes()
-            .checked_add(size)
-            .and_then(|n| n.checked_add(headroom))
-            .is_none_or(|n| n > self.limits.max_ledger_bytes)
-        {
-            return Err(Rejected::LedgerFull);
-        }
+        let size = admit_size(
+            self.records.len(),
+            self.ledger_bytes(),
+            action,
+            payload_len,
+            anchor_bytes,
+            has_replacement,
+            self.limits.max_ledger_bytes,
+        )?;
+        let epoch = if action == Action::Migrate {
+            epoch.checked_add(1).ok_or(Rejected::EpochExhausted)?
+        } else {
+            epoch
+        };
+        let anchor = match action {
+            Action::Deploy | Action::Migrate => parent + 1,
+            _ => self.records.last().ok_or(Rejected::NoReplacement)?.anchor,
+        };
         let objective = match self.objective {
             CostImprovement::Work => 1,
             CostImprovement::Depth => 2,
@@ -305,6 +331,51 @@ mod tests {
             ledger.push(rollback);
             assert_eq!(ledger.ledger_bytes(), limits.max_ledger_bytes);
             assert!(ledger.verify_chain());
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn ledger_upgrade_always_preserves_rollback_headroom() {
+    let retain_frames: bool = kani::any();
+    let count: usize = kani::any();
+    let used_bytes: usize = kani::any();
+    let anchor_payload: usize = if retain_frames { kani::any() } else { 0 };
+    let upgrade_payload: usize = if retain_frames { kani::any() } else { 0 };
+    let max_ledger_bytes: usize = kani::any();
+    let has_replacement: bool = kani::any();
+    let Some(anchor_bytes) = RECORD_PREFIX.checked_add(anchor_payload) else {
+        return;
+    };
+    let action = if kani::any() {
+        Action::Upgrade
+    } else {
+        Action::RegisterLemma
+    };
+    if let Ok(size) = admit_size(
+        count,
+        used_bytes,
+        action,
+        upgrade_payload,
+        anchor_bytes,
+        has_replacement,
+        max_ledger_bytes,
+    ) {
+        assert!(count + 1 < MAX_RECORDS);
+        assert!(used_bytes + size <= max_ledger_bytes);
+        if action == Action::Upgrade || has_replacement {
+            let rollback = admit_size(
+                count + 1,
+                used_bytes + size,
+                Action::Rollback,
+                anchor_payload,
+                anchor_bytes,
+                true,
+                max_ledger_bytes,
+            );
+            assert!(rollback == Ok(anchor_bytes));
+            assert!(used_bytes + size + anchor_bytes <= max_ledger_bytes);
         }
     }
 }

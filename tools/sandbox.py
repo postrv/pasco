@@ -1,5 +1,7 @@
 """Run one import-free Wasm proposer over Pasco's framed public protocol."""
 
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -18,11 +20,41 @@ class Rejected(Exception):
     """Only fixed host diagnostics may cross the process boundary."""
 
 
+def read_exact(stream, size):
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def load(path):
-    if not path.is_file():
-        raise Rejected("Expected a regular Wasm file.")
-    with path.open("rb") as stream:
-        code = stream.read(MODULE_BYTES + 1)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError as error:
+        raise Rejected("Expected a regular Wasm file.") from error
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Rejected("Expected a regular Wasm file.")
+        if info.st_size > MODULE_BYTES:
+            raise Rejected("Expected a binary Wasm module up to 4 MiB.")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            code = stream.read(MODULE_BYTES + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(code) > MODULE_BYTES or not code.startswith(b"\0asm\x01\0\0\0"):
         raise Rejected("Expected a binary Wasm module up to 4 MiB.")
 
@@ -89,11 +121,11 @@ def load(path):
 
 
 def serve(exchange, source, sink):
-    while prefix := source.read(4):
+    while prefix := read_exact(source, 4):
         length = int.from_bytes(prefix, "little")
         if len(prefix) != 4 or not 4 <= length <= MAX_REQUEST:
             raise Rejected("Invalid request length.")
-        message = source.read(length)
+        message = read_exact(source, length)
         if len(message) != length or not message.startswith(b"PGQ1"):
             raise Rejected("Expected a complete PGQ1 request.")
         reply = exchange(message)

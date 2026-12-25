@@ -10,6 +10,9 @@ use crate::graph::{GraphError, InfoClass};
 use crate::proof::reserved;
 pub use parser::{Diagnostic, MAX_SOURCE, Span};
 
+/// Maximum per-attempt verification fuel a `.pasco` source may request.
+pub const MAX_VERIFY: usize = 256_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Owner,
@@ -131,6 +134,12 @@ pub fn compile_program(text: &str) -> Result<Program, Vec<Diagnostic>> {
         return Err(vec![Diagnostic::new(
             source.fuel.span,
             format!("tagged selection needs {} fuel", 2 * width - 1),
+        )]);
+    }
+    if source.verify.value > MAX_VERIFY {
+        return Err(vec![Diagnostic::new(
+            source.verify.span,
+            format!("verify limit cannot exceed {MAX_VERIFY}"),
         )]);
     }
     Ok(Program::Flock(CompiledFlock {

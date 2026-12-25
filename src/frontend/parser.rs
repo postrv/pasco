@@ -58,7 +58,7 @@ impl Diagnostic {
             let width = span.end.saturating_sub(start).min(right.len());
             let marks = "^".repeat(
                 right
-                    .get(..width)
+                    .get(..right.floor_char_boundary(width))
                     .unwrap_or_default()
                     .chars()
                     .count()
@@ -515,10 +515,13 @@ impl<'a> Parser<'a> {
                         ));
                     }
                     for i in 0..n {
-                        let rank = if top { self.width - 1 - i } else { i };
+                        let rank = u16::try_from(if top { self.width - 1 - i } else { i })
+                            .map_err(|_| {
+                                Diagnostic::new(span, "rank must be below the batch width")
+                            })?;
                         values.push(Spanned {
                             span,
-                            value: ExprKind::Root(Observation::OrderStatistic(rank as u16)),
+                            value: ExprKind::Root(Observation::OrderStatistic(rank)),
                         });
                     }
                 } else {

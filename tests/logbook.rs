@@ -292,3 +292,212 @@ fn failed_child_does_not_commit_and_corruption_prevents_launch() {
     assert!(!marker.exists());
     assert_eq!(farm.bytes(), b"invalid");
 }
+
+fn sign_plb1(mut body: Vec<u8>) -> Vec<u8> {
+    let checksum = sha256(&body);
+    body.extend_from_slice(checksum.as_bytes());
+    body
+}
+
+#[test]
+fn plb1_framing_action_and_cross_family_tampering_are_rejected() {
+    let farm = Farm::new("tamper");
+    farm.evolve_once();
+    let saved = farm.bytes();
+    let source_digest = &saved[4..36];
+    let deploy_record = &saved[38..38 + COMPACT_RECORD_BYTES];
+    let deploy_len = u32::from_le_bytes(
+        saved[38 + COMPACT_RECORD_BYTES..42 + COMPACT_RECORD_BYTES]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let deploy_frame = &saved[42 + COMPACT_RECORD_BYTES..42 + COMPACT_RECORD_BYTES + deploy_len];
+
+    let mut crafted = Vec::new();
+    // 1) Wrong magic with valid checksum.
+    let mut bad_magic = saved[..saved.len() - 32].to_vec();
+    bad_magic[3] = b'2';
+    crafted.push(sign_plb1(bad_magic));
+
+    // 2) Zero entry count with valid checksum.
+    let mut zero_count = b"PLB1".to_vec();
+    zero_count.extend_from_slice(source_digest);
+    zero_count.extend_from_slice(&0u16.to_le_bytes());
+    crafted.push(sign_plb1(zero_count));
+
+    // 3) Entry count > MAX_RECORDS (129) with valid checksum.
+    let mut over_count = b"PLB1".to_vec();
+    over_count.extend_from_slice(source_digest);
+    over_count.extend_from_slice(&129u16.to_le_bytes());
+    crafted.push(sign_plb1(over_count));
+
+    // 4) Entry payload length > MAX_EVENT (8193) and u32::MAX with valid checksum.
+    for huge_len in [8193u32, u32::MAX] {
+        let mut body = b"PLB1".to_vec();
+        body.extend_from_slice(source_digest);
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(deploy_record);
+        body.extend_from_slice(&huge_len.to_le_bytes());
+        crafted.push(sign_plb1(body));
+    }
+
+    // 5) Trailing garbage byte after complete entries with valid checksum.
+    let mut trailing = saved[..saved.len() - 32].to_vec();
+    trailing.push(0xaa);
+    crafted.push(sign_plb1(trailing));
+
+    // 6) Rollback at index 1 when no upgrade is active (empty frame), valid checksum.
+    let mut bogus_rb = b"PLB1".to_vec();
+    bogus_rb.extend_from_slice(source_digest);
+    bogus_rb.extend_from_slice(&2u16.to_le_bytes());
+    bogus_rb.extend_from_slice(deploy_record);
+    bogus_rb.extend_from_slice(&(deploy_frame.len() as u32).to_le_bytes());
+    bogus_rb.extend_from_slice(deploy_frame);
+    let mut rb_hdr = deploy_record.to_vec();
+    rb_hdr[4] = Action::Rollback as u8;
+    bogus_rb.extend_from_slice(&rb_hdr);
+    bogus_rb.extend_from_slice(&0u32.to_le_bytes());
+    crafted.push(sign_plb1(bogus_rb));
+
+    // 7) Rollback entry carrying a non-empty payload frame.
+    let mut rb_with_frame = saved[..saved.len() - 32].to_vec();
+    let rb_hdr_pos = rb_with_frame
+        .windows(4)
+        .rposition(|w| w == b"NLR3")
+        .unwrap();
+    rb_with_frame[rb_hdr_pos + 4] = Action::Rollback as u8;
+    crafted.push(sign_plb1(rb_with_frame));
+
+    // 8) Forbidden action tags (Migrate, RegisterLemma, 0, 255) at index 1.
+    for action in [Action::Migrate as u8, Action::RegisterLemma as u8, 0, 255] {
+        let mut bad_action = saved[..saved.len() - 32].to_vec();
+        let pos = bad_action.windows(4).rposition(|w| w == b"NLR3").unwrap();
+        bad_action[pos + 4] = action;
+        crafted.push(sign_plb1(bad_action));
+    }
+
+    for bytes in crafted {
+        fs::write(&farm.book, &bytes).unwrap();
+        let out = farm.command("verify").output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .to_lowercase()
+                .contains("logbook"),
+            "{out:?}"
+        );
+        assert_eq!(farm.bytes(), bytes);
+    }
+
+    // 9) Cross-family replay: a graph logbook cannot verify against flock.pasco.
+    fs::write(&farm.book, &saved).unwrap();
+    let cross = Command::new(PASCO)
+        .args(["verify", "examples/flock.pasco", "--logbook"])
+        .arg(&farm.book)
+        .output()
+        .unwrap();
+    assert!(!cross.status.success());
+    assert!(cross.stdout.is_empty());
+}
+
+#[test]
+fn flock_logbook_tampering_and_ledger_logbook_atomicity() {
+    let dir = std::env::temp_dir().join(format!("pasco-flock-lb-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let flock_book = dir.join("flock.logbook");
+    let evolve_out = Command::new(PASCO)
+        .args(["evolve", "examples/flock.pasco", "--logbook"])
+        .arg(&flock_book)
+        .output()
+        .unwrap();
+    assert!(evolve_out.status.success(), "{evolve_out:?}");
+    let saved = fs::read(&flock_book).unwrap();
+
+    // Tamper the deploy entry to have a non-empty payload (valid outer checksum).
+    let mut bad_deploy = saved[..saved.len() - 32].to_vec();
+    let len_off = 38 + COMPACT_RECORD_BYTES;
+    bad_deploy[len_off..len_off + 4].copy_from_slice(&1u32.to_le_bytes());
+    bad_deploy.insert(len_off + 4, 0x42);
+    let bad_deploy = sign_plb1(bad_deploy);
+    fs::write(&flock_book, &bad_deploy).unwrap();
+    let out = Command::new(PASCO)
+        .args(["verify", "examples/flock.pasco", "--logbook"])
+        .arg(&flock_book)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+
+    // Tamper the lemma frame byte while updating checksum -> replay must decline.
+    let mut bad_lemma = saved[..saved.len() - 32].to_vec();
+    let lemma_pos = bad_lemma.windows(4).position(|w| w == b"NLG1").unwrap();
+    bad_lemma[lemma_pos + 10] ^= 1;
+    let bad_lemma = sign_plb1(bad_lemma);
+    fs::write(&flock_book, &bad_lemma).unwrap();
+    let out = Command::new(PASCO)
+        .args(["verify", "examples/flock.pasco", "--logbook"])
+        .arg(&flock_book)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+
+    // --ledger must not be created if --logbook commit fails (e.g. concurrent edit conflict).
+    #[cfg(unix)]
+    {
+        let farm_book = dir.join("farm.logbook");
+        let ledger = dir.join("should-not-exist.ledger");
+        let init = Command::new(PASCO)
+            .args([
+                "evolve",
+                "examples/farm.pasco",
+                "--attempts",
+                "1",
+                "--logbook",
+            ])
+            .arg(&farm_book)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        // Proposer mutates the logbook on disk mid-session so Storage::save detects a conflict.
+        let conflict = Command::new(PASCO)
+            .args([
+                "evolve",
+                "examples/farm.pasco",
+                "--attempts",
+                "1",
+                "--logbook",
+            ])
+            .arg(&farm_book)
+            .arg("--ledger")
+            .arg(&ledger)
+            .args([
+                "--proposer",
+                "/bin/sh",
+                "-c",
+                r#"printf 'external' > "$1"; exec "$2" proposer"#,
+                "racer",
+            ])
+            .arg(&farm_book)
+            .arg(PASCO)
+            .output()
+            .unwrap();
+        assert!(!conflict.status.success(), "{conflict:?}");
+        assert!(
+            !ledger.exists(),
+            "ledger should not be written when logbook save fails"
+        );
+
+        // --ledger must also reject a broken symlink before launching any proposer.
+        let broken = dir.join("broken.ledger");
+        std::os::unix::fs::symlink(dir.join("missing-target"), &broken).unwrap();
+        let sym = Command::new(PASCO)
+            .args(["evolve", "examples/farm.pasco", "--ledger"])
+            .arg(&broken)
+            .output()
+            .unwrap();
+        assert!(!sym.status.success(), "{sym:?}");
+        assert!(sym.stdout.is_empty());
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

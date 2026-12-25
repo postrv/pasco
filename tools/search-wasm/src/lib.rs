@@ -18,7 +18,7 @@ pub extern "C" fn request() -> i32 {
 // SAFETY: As above. No host-provided pointers are dereferenced.
 #[unsafe(no_mangle)]
 pub extern "C" fn propose(len: i32) -> i32 {
-    let Some(input) = BUFFER.get(..len as usize) else {
+    let Some(input) = usize::try_from(len).ok().and_then(|n| BUFFER.get(..n)) else {
         return 0;
     };
     let bytes: Vec<_> = input.iter().map(|b| b.load(Relaxed)).collect();
@@ -35,8 +35,11 @@ pub extern "C" fn propose(len: i32) -> i32 {
     if reply.len() > MAX_REPLY {
         return 0;
     }
+    let Ok(out_len) = i32::try_from(reply.len()) else {
+        return 0;
+    };
     for (dst, src) in BUFFER.iter().zip(&reply) {
         dst.store(*src, Relaxed);
     }
-    reply.len() as i32
+    out_len
 }

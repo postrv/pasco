@@ -4,7 +4,8 @@ import argparse
 import json
 import subprocess
 import sys
-import tempfile
+import threading
+import time
 
 MAX_REPLY = 8192
 MAX_REQUEST = 34 + MAX_REPLY
@@ -12,28 +13,131 @@ MAX_MENU = 512 * 1024
 
 
 def invoke(argv, payload, limit, timeout):
-    # The commands are trusted local programs. Keep verbose output out of RAM,
-    # inherit no environment, and never pass their stdout straight to the host.
-    with tempfile.TemporaryFile() as output:
-        subprocess.run(
-            argv, input=payload, stdout=output, stderr=subprocess.DEVNULL,
-            env={}, check=True, timeout=timeout,
-        )
-        output.seek(0)
-        raw = output.read(limit + 1)
+    # The commands are trusted local programs. Bound stdout directly in RAM
+    # without writing temporary files, inherit no environment, and never pass
+    # child stdout straight to the host.
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env={},
+    )
+    chunks = []
+    exceeded = False
+    read_error = None
+
+    def write_input():
+        try:
+            proc.stdin.write(payload)
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def read_output():
+        nonlocal exceeded, read_error
+        total = 0
+        try:
+            while True:
+                want = min(8192, limit + 1 - total)
+                chunk = proc.stdout.read(want)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > limit:
+                    exceeded = True
+                    break
+        except OSError as error:
+            read_error = error
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    writer = threading.Thread(target=write_input, daemon=True)
+    reader = threading.Thread(target=read_output, daemon=True)
+    try:
+        writer.start()
+        reader.start()
+        reader.join(max(0.0, deadline - time.monotonic()))
+        if reader.is_alive():
+            proc.kill()
+            proc.wait()
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if exceeded:
+            proc.kill()
+            proc.wait()
+            raise ValueError("command output exceeds limit")
+        if read_error is not None:
+            raise read_error
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            proc.kill()
+            proc.wait()
+            raise subprocess.TimeoutExpired(argv, timeout)
+        returncode = proc.wait(timeout=remaining)
+        if returncode != 0:
+            raise subprocess.CalledProcessError(returncode, argv)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+    raw = b"".join(chunks)
     if len(raw) > limit:
         raise ValueError("command output exceeds limit")
     return json.loads(raw)
+
+
+def read_exact(stream, size):
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def choose(request, helper, model, timeout):
     # Only the local helper constructs proofs. Retain their bytes here, so
     # even an arbitrary model response cannot introduce a new action.
     public = invoke([helper, "--menu"], request, MAX_MENU, 1)
+    if not isinstance(public, dict) or "choices" not in public:
+        raise ValueError("helper returned an invalid menu")
     choices = public.pop("choices")
+    if not isinstance(choices, list):
+        raise ValueError("helper returned an invalid choices list")
     if not choices:
         return b""
-    frames = {choice["id"]: choice.pop("frame") for choice in choices}
+    frames = {}
+    for choice in choices:
+        if not isinstance(choice, dict):
+            raise ValueError("helper returned a non-object choice")
+        cid = choice["id"]
+        if type(cid) is not int or cid <= 0 or cid in frames:
+            raise ValueError("helper returned an invalid choice id")
+        raw_frame = choice.pop("frame")
+        if not isinstance(raw_frame, str):
+            raise ValueError("helper returned a non-hex frame")
+        frames[cid] = raw_frame
     prompt = {
         "task": (
             "Choose a rewrite of the public graph. Work and depth are minimized. "
@@ -60,12 +164,16 @@ def choose(request, helper, model, timeout):
 
 
 def serve(source, sink, helper, model, timeout):
-    while prefix := source.read(4):
+    while prefix := read_exact(source, 4):
         length = int.from_bytes(prefix, "little")
         if len(prefix) != 4 or not 86 <= length <= MAX_REQUEST:
             raise ValueError("invalid request length")
-        request = source.read(length)
-        if len(request) != length or not request.startswith(b"PGQ1"):
+        request = read_exact(source, length)
+        if (
+            len(request) != length
+            or not request.startswith(b"PGQ1")
+            or request[34:38] != b"PGR1"
+        ):
             raise ValueError("invalid request")
         frame = choose(request, helper, model, timeout)
         sink.write(len(frame).to_bytes(4, "little") + frame)

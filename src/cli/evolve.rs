@@ -94,10 +94,12 @@ impl<'a> Options<'a> {
         if opts.ledger.is_some() && opts.ledger == opts.logbook {
             return Err("Use separate paths for --ledger and --logbook.".into());
         }
-        if let Some(path) = opts.ledger
-            && path.try_exists().map_err(|e| e.to_string())?
-        {
-            return Err(format!("Ledger {} already exists.", path.display()));
+        if let Some(path) = opts.ledger {
+            match std::fs::symlink_metadata(path) {
+                Ok(_) => return Err(format!("Ledger {} already exists.", path.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
         }
         Ok(opts)
     }
@@ -237,19 +239,21 @@ fn negotiate(
         live.history().len(),
         opts.total - budget.remaining()
     );
-    if let Some(path) = opts.ledger {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(path)
-            .map_err(|e| format!("Cannot create ledger {}: {e}", path.display()))?;
-        for record in live.history() {
-            file.write_all(record.canonical_bytes())
-                .map_err(|e| format!("Cannot write ledger: {e}"))?;
-        }
-        file.sync_all()
-            .map_err(|e| format!("Cannot finish ledger: {e}"))?;
+    Ok(())
+}
+
+fn write_ledger(path: &Path, history: &[Record]) -> Result<(), String> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("Cannot create ledger {}: {e}", path.display()))?;
+    for record in history {
+        file.write_all(record.canonical_bytes())
+            .map_err(|e| format!("Cannot write ledger: {e}"))?;
     }
+    file.sync_all()
+        .map_err(|e| format!("Cannot finish ledger: {e}"))?;
     Ok(())
 }
 
@@ -281,6 +285,9 @@ pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
             if let Some(storage) = &mut storage {
                 storage.save(&session.encode()?)?;
             }
+            if let Some(path) = opts.ledger {
+                write_ledger(path, session.history())?;
+            }
             if let Some(input) = input {
                 super::select(&f, &session, &input)?;
             }
@@ -301,6 +308,9 @@ pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
             negotiate(source.policy(), Live::Graph(session), &opts)?;
             if let Some(storage) = &mut storage {
                 storage.save(&session.encode()?)?;
+            }
+            if let Some(path) = opts.ledger {
+                write_ledger(path, session.service().history())?;
             }
             if opts.batch {
                 execute(&source, session.service(), owner, yard)?;
