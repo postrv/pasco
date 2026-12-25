@@ -328,3 +328,276 @@ fn a_different_valid_schedule_still_executes_its_compare_swaps() {
     };
     assert_ne!(module(false), module(true));
 }
+
+#[test]
+fn simd_sorting_networks_satisfy_zero_one_principle_and_all_width_classes() {
+    // Exhaustive 0-1 principle across all 256 binary inputs on width 8.
+    let source8 = example(8, "emit owner <- Sorted(batch)");
+    let binary8: Vec<Vec<u16>> = (0..256u16)
+        .map(|bits| (0..8).map(|i| (bits >> i) & 1).collect())
+        .collect();
+    check(&source8, &binary8, |_| {});
+
+    // Every width class: 1..=4 (scalar), 5..=8 (1 vec), 9..=16 (2 vecs),
+    // 17..=32 (4 vecs + 4x4 transpose), 33..=64 (8 vecs + 8x8 transpose).
+    for n in [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 24, 31, 32, 33, 40, 47, 48, 49, 56, 63, 64,
+    ] {
+        let source = example(n, "emit owner <- Sorted(batch)");
+        let asc: Vec<u16> = (0..n).map(|i| (i * 997) as u16).collect();
+        let desc: Vec<u16> = asc.iter().rev().copied().collect();
+        let alt: Vec<u16> = (0..n)
+            .map(|i| if i % 2 == 0 { u16::MAX } else { 0 })
+            .collect();
+        let scrambled: Vec<u16> = (0..n)
+            .map(|i| ((i as u32).wrapping_mul(2654435761) >> 16) as u16)
+            .collect();
+        let bytes_edge: Vec<u16> = (0..n)
+            .map(|i| match i % 7 {
+                0 => 0x0000,
+                1 => 0x00ff,
+                2 => 0x0100,
+                3 => 0x7fff,
+                4 => 0x8000,
+                5 => 0xff00,
+                _ => 0xffff,
+            })
+            .collect();
+        check(
+            &source,
+            &[
+                vec![0; n],
+                vec![u16::MAX; n],
+                asc,
+                desc,
+                alt,
+                scrambled,
+                bytes_edge,
+            ],
+            |_| {},
+        );
+    }
+}
+
+#[test]
+fn topk_and_sorted_fused_with_extrema_counts_and_sums_match_rust() {
+    for n in [4, 5, 7, 8, 15, 16, 31, 32, 48, 63, 64] {
+        let k = n.min(5);
+        let source = example(
+            n,
+            &format!(
+                "e = Extrema(batch)
+                 emit owner <- TopK(batch, {k}), e, Diff(e),
+                 CountAtLeast(batch, 0), CountAtLeast(batch, 32768),
+                 CountAtLeast(batch, 65535), SumClamped(batch)"
+            ),
+        );
+        let scrambled: Vec<u16> = (0..n).map(|i| ((i * 19417) ^ 0x55aa) as u16).collect();
+        let mut cross_sat = vec![0; n];
+        cross_sat[0] = u16::MAX;
+        cross_sat[n - 1] = 1;
+        check(
+            &source,
+            &[vec![0; n], vec![u16::MAX; n], scrambled, cross_sat],
+            |_| {},
+        );
+    }
+}
+
+#[test]
+fn fused_reductions_tail_saturation_and_swar_thresholds_match_rust() {
+    // Cover every tail length, SWAR i64 boundaries, and SIMD chain thresholds
+    // (1..=7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 136, 256, 4095, 4096).
+    for n in [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 136, 256, 4095,
+        4096,
+    ] {
+        let mut cross_sat = vec![0; n];
+        cross_sat[0] = u16::MAX;
+        cross_sat[n - 1] = 1;
+        let mut exact_max = vec![0; n];
+        exact_max[0] = u16::MAX - 1;
+        exact_max[n - 1] = 1;
+        let boundary: Vec<u16> = (0..n)
+            .map(|i| match i % 8 {
+                0 => 0,
+                1 => 1,
+                2 => 255,
+                3 => 256,
+                4 => 32767,
+                5 => 32768,
+                6 => 32769,
+                _ => u16::MAX,
+            })
+            .collect();
+        let batches = [
+            vec![0; n],
+            vec![u16::MAX; n],
+            cross_sat,
+            exact_max,
+            boundary,
+        ];
+
+        // Pure SumClamped + CountAtLeast (triggers SWAR i64 + fused load-erase in scalar & SIMD).
+        let swar_src = example(
+            n,
+            "emit owner <- SumClamped(batch), CountAtLeast(batch, 0),
+             CountAtLeast(batch, 1), CountAtLeast(batch, 32767),
+             CountAtLeast(batch, 32768), CountAtLeast(batch, 32769),
+             CountAtLeast(batch, 65534), CountAtLeast(batch, 65535)",
+        );
+        check(&swar_src, &batches, |_| {});
+
+        // Combined Extrema + SumClamped + CountAtLeast (fused single-pass + load-erase).
+        let fused_src = example(
+            n,
+            "e = Extrema(batch)
+             emit owner <- e, SumClamped(batch), CountAtLeast(batch, 32768),
+             Bucket(e, 1), Bucket(e, 2), Bucket(e, 16), Bucket(e, 257),
+             Band(e, 0..10), Band(e, 10..20), Band(e, 1..65535)",
+        );
+        check(&fused_src, &batches, |_| {});
+    }
+}
+
+#[test]
+fn rank_selection_tiers_and_multi_rank_in_place_byte_edges_match_rust() {
+    // Exercises:
+    // - 5..=64: single-rank SIMD sorting network (including 63, 64)
+    // - 65..=128: 2-bit register-resident i8x16 byte-split search (65, 79, 127, 128)
+    // - > 128: non-destructive i16x8 + final in-place packed i8x16 + zeroing (129, 145, 256, 4095, 4096)
+    // - scalar: SWAR i64 bit-15 peel + 15-bit loop
+    for n in [
+        7, 17, 33, 63, 64, 65, 79, 127, 128, 129, 145, 256, 4095, 4096,
+    ] {
+        let single_src = example(
+            n,
+            &format!("emit owner <- OrderStatistic(batch, {})", n / 2),
+        );
+        let multi_src = example(
+            n,
+            &format!(
+                "emit owner <- OrderStatistic(batch, 1), OrderStatistic(batch, {}),
+                 OrderStatistic(batch, {}), Extrema(batch), SumClamped(batch)",
+                n / 2,
+                n - 2
+            ),
+        );
+        let mut near_max = vec![u16::MAX; n];
+        near_max[0] = u16::MAX - 1;
+        near_max[n - 1] = 0xff00;
+        let mut near_zero = vec![0; n];
+        near_zero[n / 2] = 1;
+        near_zero[n - 1] = 0x00ff;
+        let all_ff00 = vec![0xff00; n];
+        let mut hi_ties = vec![0x8000; n];
+        for (i, w) in hi_ties.iter_mut().enumerate() {
+            *w = match i % 5 {
+                0 => 0x7fff,
+                1 => 0x8000,
+                2 => 0x8001,
+                3 => 0x80ff,
+                _ => 0x8100,
+            };
+        }
+        let pseudo_rand: Vec<u16> = (0..n)
+            .map(|i| ((i as u32).wrapping_mul(2654435761) >> 16) as u16)
+            .collect();
+        let batches = [
+            vec![0; n],
+            vec![u16::MAX; n],
+            all_ff00,
+            near_max,
+            near_zero,
+            hi_ties,
+            pseudo_rand,
+        ];
+        check(&single_src, &batches, |_| {});
+        check(&multi_src, &batches, |_| {});
+    }
+}
+
+#[test]
+fn explicit_probe_flag_with_sorted_and_wide_scalar_tournament_compactness() {
+    // Non-tournament explicit probe flag combined with Sorted verifies
+    // explicit wire execution does not clobber sorted wire results.
+    let source = example(
+        3,
+        "emit owner <- SpreadFlag(Extrema(batch), 10), Sorted(batch), Extrema(batch)",
+    );
+    let batches = [
+        vec![30, 30, 10],
+        vec![30, 30, 30],
+        vec![40, 20, 25],
+        vec![0, 65535, 0],
+    ];
+    check(&source, &batches, |session| {
+        let program = [Compare(0, 1), Compare(1, 2), Probe(1, 2)];
+        let claims = propose::<3>(&program).unwrap();
+        let frame = encode_spread::<3, 10>(&program, &claims).unwrap();
+        upgrade(
+            session,
+            GraphPlan {
+                nodes: vec![
+                    GraphNode::Flag { frame },
+                    GraphNode::OrderStatistic(0),
+                    GraphNode::OrderStatistic(1),
+                    GraphNode::OrderStatistic(2),
+                    GraphNode::Scan,
+                ],
+                outputs: vec![0, 1, 2, 3, 4],
+            },
+        );
+    });
+
+    // Wide evolved tournament must lower cleanly in scalar mode without
+    // unrolling thousands of compare-swaps or declaring dead wire locals.
+    let wide_src = example(64, "emit owner <- Extrema(batch)");
+    let graph = compile(&wide_src).unwrap();
+    let weights: Vec<u16> = (0..64).map(|i| (i * 1009) as u16).collect();
+    let board = Noticeboard::default();
+    let (input, key) = RuntimeBatch::owned(weights.clone(), board.disclosure()).unwrap();
+    let grant = HostGrant {
+        owner: &key,
+        board: None,
+        max_fuel: graph.fuel_limit(),
+        max_verify: graph.policy().max_verify,
+    };
+    let mut session = Session::open(&graph, &input, grant, None).unwrap();
+    let plan = session.service().plan().unwrap();
+    upgrade(
+        &mut session,
+        propose_width(64, &plan, Strategy::Endpoints)
+            .unwrap()
+            .unwrap(),
+    );
+    let scalar = emit_scalar(&session).unwrap();
+    assert!(
+        scalar.len() < 2048,
+        "wide scalar tournament should lower to a compact reduction, got {} bytes",
+        scalar.len()
+    );
+    check(&wide_src, &[weights, vec![u16::MAX; 64]], |s| {
+        let p = s.service().plan().unwrap();
+        upgrade(
+            s,
+            propose_width(64, &p, Strategy::Endpoints).unwrap().unwrap(),
+        );
+    });
+
+    // Many distinct CountAtLeast thresholds force chains=1 fallback cleanly.
+    let thresholds: String = (1..=20)
+        .map(|k| format!("CountAtLeast(batch, {})", k * 3000))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let many_src = example(
+        256,
+        &format!("emit owner <- Extrema(batch), SumClamped(batch), {thresholds}"),
+    );
+    let ramp: Vec<u16> = (0..256).map(|i| (i * 256) as u16).collect();
+    check(
+        &many_src,
+        &[ramp, vec![u16::MAX; 256], vec![0; 256]],
+        |_| {},
+    );
+}
