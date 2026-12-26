@@ -23,6 +23,7 @@
 )]
 
 pub mod contract;
+pub mod diff;
 pub mod digest;
 pub mod evolution;
 pub mod farm;

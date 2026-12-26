@@ -17,6 +17,7 @@ use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 
 const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
+       pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
        pasco check FILE.pasco
        pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
@@ -177,6 +178,12 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| "Expected UTF-8 arguments."))
         .collect::<Result<Vec<_>, _>>();
+    if let Ok(args) = &args
+        && let [cmd, tail @ ..] = args.as_slice()
+        && cmd == "diff"
+    {
+        return cli::review(tail);
+    }
     match args.map_err(String::from).and_then(|args| cli(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

@@ -1,4 +1,6 @@
 //! The local CLI acts as the batch owner. Its noticeboard lasts for one invocation.
+mod review;
+pub use review::review;
 mod evolve;
 mod kernels;
 pub use kernels::kernels;
@@ -20,7 +22,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use storage::Storage;
 
-pub fn load(path: &str) -> Result<Program, String> {
+fn read_source(path: &str) -> Result<String, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_end(&mut bytes))
@@ -46,8 +48,11 @@ pub fn load(path: &str) -> Result<Program, String> {
         );
         return Err(diag.render(path, prefix));
     }
-    let source = String::from_utf8(bytes)
-        .map_err(|_| format!("{path}: stream did not contain valid UTF-8"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{path}: stream did not contain valid UTF-8"))
+}
+
+pub fn load(path: &str) -> Result<Program, String> {
+    let source = read_source(path)?;
     compile_program(&source).map_err(|errors| {
         errors
             .iter()
