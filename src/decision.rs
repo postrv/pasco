@@ -3,6 +3,8 @@
 mod checker;
 mod expr;
 mod parser;
+pub mod runtime;
+pub use runtime::*;
 
 use crate::diff::Report;
 use crate::digest::{Digest, sha256};

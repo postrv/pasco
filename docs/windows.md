@@ -1,0 +1,149 @@
+# Prepared decisions and release windows
+
+[The Rust example](../examples/windows.rs) binds the
+[latency law](../examples/latency.law.pasco) and an
+[equivalent counting plan](../examples/latency.impl.pasco) to a host sink.
+It detects one disagreement with an old Rust predicate, then independently
+demonstrates three synthetic releases and rejection of a repeated window.
+
+```sh
+cargo run --locked --release --example windows
+cargo test --locked --test decision_runtime
+cargo test --locked --doc -- runtime
+```
+
+## A collector in Rust
+
+The trusted host owns the baseline law, the clock, the stream of readings
+and the map from physical trust domains to sink IDs. It pins the approved
+contract independently of the implementation. Compile, verify and prepare
+once per admitted revision. Reuse the sink's ledger on every transition,
+including upgrades, rollbacks and restarts.
+
+```rust
+use pasco::Fuel;
+use pasco::decision::{Decision, MemoryLedger, PreparedService, WindowGrant, WindowId};
+
+fn example() -> Result<(), Box<dyn std::error::Error>> {
+    let law = Decision::compile(include_str!("../examples/latency.law.pasco"))?;
+    let approved = WindowGrant {
+        contract_id: law.contract_id(),
+        recipient: "release".into(),
+        sink_id: 17,
+        epoch: 1,
+        first_tick: 0,
+        max_windows: 3,
+        max_fuel: 3232,
+        max_verify: 2000,
+    };
+    let candidate = law.with_impl(include_str!("../examples/latency.impl.pasco"))
+        .map_err(|r| r.message)?;
+    let service = PreparedService::new(candidate, approved)?;
+
+    let mut ledger = MemoryLedger::default();
+    let id = WindowId { epoch: 1, start: 0, tick: 0 };
+    let permit = service.permit(&mut ledger, 17, id)?;
+    let readings = [200_u64; 100];
+    let released = service.run_window(&readings, &mut Fuel::new(100), permit)?;
+    assert_eq!(released.sink_id(), 17);
+    assert!(released.values().eq([false]));
+    Ok(())
+}
+```
+
+The [prepared service](../src/decision/runtime.rs) keeps only the selected
+recipient's output expressions. Preparation rejects a different contract,
+an unauthorized recipient, private-only slots or a source requesting more
+fuel or verifier work than the host allows. The contract ID covers the
+nominal unit and machine type. The collector must supply readings in that
+unit. Pass a borrowed slice of `u64` for all input types. The runtime
+rejects any value outside the declared scalar range without narrowing it.
+
+A permit borrows the service and the ledger. It moves into one execution
+attempt. An unused permit spends nothing. A wrong service, invalid width
+or insufficient balance leaves fuel intact. The runtime reserves the full
+checked plan charge before examining values. An invalid reading or ledger
+refusal can consume fuel. No failure returns a payload. A success returns
+the ordered Boolean slots for this recipient, along with public routing
+metadata. Only the host can perform the actual external delivery.
+
+## What counts as a release?
+
+One claim covers all emitted slots for a single sink and window. Both
+Boolean values consume the same allowance. A domain's quota bounds the
+number of slots in the message. A budget bounds the number of messages.
+
+- **Offsets.** Assign a global stream index to the first reading in each
+  window. Starts must increase. Under `window disjoint`, the next start
+  must be at least the previous start plus its width. Without the clause,
+  overlapping windows are allowed and may reveal additional information.
+- **Cadence.** The collector supplies trusted ticks. Under `cadence fixed(10)`
+  the first tick must equal the host's `first_tick` and the next must equal
+  the previous tick plus ten. A skipped slot fails closed. With no fixed
+  cadence the first tick is a lower bound and time cannot move backwards.
+- **Budget.** The smaller of `budget` and the host's `max_windows` applies
+  per sink and epoch. A single physical trust domain needs one stable
+  sink ID and one shared ledger. Rebinding an alias, changing the law,
+  altering the effective allowance or moving the schedule in the same
+  epoch fails. Changing the implementation leaves the spent state intact.
+- **Migration.** A host-authorized higher epoch starts a new budget on its
+  first successful claim. It must continue after the last window and
+  cannot reuse the last tick if the new cadence is fixed. Later attempts
+  from older epochs fail. Retire the old service at migration and coordinate
+  the switch across producers before accepting the first new claim.
+
+The collector must prevent forged offsets, repeated samples under new
+identities and attacker-selected windows. Pasco checks the supplied public
+metadata. It cannot attest the origin of a slice, guarantee delivery times
+or prevent the trusted host from opening a second ledger. Keep private
+errors and shadow diagnostics off the release channel.
+
+## Restart and delivery
+
+Use `MemoryLedger` for a single process lifetime. For a trusted local
+directory with advisory locking and sync, provision a new
+[`FileLedger`](../src/decision/runtime/ledger.rs) once with
+`FileLedger::create(path)`. On restart call `FileLedger::open(path)`.
+Never automatically recreate a missing file. The creation path refuses
+to overwrite an existing ledger. Opening rejects symlinks and special
+files. Each claim uses a nonblocking exclusive file lock, reads and checks
+the current state, and syncs the new checkpoint before unlocking. Treat
+lock contention as a failed claim. Keep the file in place for its lifetime.
+
+The 116-byte PWL1 checkpoint stores a grant digest, sink, epoch, window
+bounds, tick, spent count and integrity checksum. It contains no readings
+or decisions. A torn write can require operator recovery. A checksum
+detects damage but cannot prevent replacing a file with an older valid
+checkpoint. Protect the state against rollback independently of the public
+proof archive.
+
+The release guarantee is **at most once**. A crash after a durable claim
+can lose a message. If the transport retries, deduplicate delivery by sink
+and window identity. For multi-host use, implement `ReleaseLedger` with a
+trusted transactional store. Serialize writers for the same physical sink,
+load the latest `MemoryLedger::decode` checkpoint, apply `claim`, and commit
+`encode` before returning success. An ambiguous commit must fail closed.
+An implementation that always reports success defeats the policy.
+
+## Shadowing and timing
+
+For one Boolean slot, `ShadowGate::new(&service, legacy)` runs a trusted
+Rust predicate on the same validated windows as the prepared decision.
+The owner can read totals through `observed()` and `disagreements()`.
+The gate has no permit or release path. The legacy predicate sees raw
+input and its own work is outside Pasco fuel accounting. Investigate any
+difference before switching over. Agreement on sampled traffic cannot
+prove the original Rust code equivalent.
+
+```sh
+cargo run --locked --release --example windows -- --bench
+```
+
+The benchmark uses a separate synthetic grant with room for all trials.
+It times permit creation, validation, fuel, ledger claim and execution on
+alternating arrays at the five/six boundary. Each call gets a fresh stream
+offset and tick. The in-memory path uses no heap allocation, atomic counter
+or mutex per window. Each reported median includes seven samples of
+100,000 calls after warmup. Preparation, collection, durable storage and
+delivery lie outside the timed loop. Compare the two plans on this workload
+separately from the farm session benchmark.
