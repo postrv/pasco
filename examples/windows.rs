@@ -32,7 +32,7 @@ fn id(i: u64) -> WindowId {
     }
 }
 
-fn window(slow: usize) -> [u64; 100] {
+fn window(slow: usize) -> [u32; 100] {
     std::array::from_fn(|i| if i < slow { 201 } else { 200 })
 }
 
@@ -48,7 +48,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let service = PreparedService::new(candidate, grant(&approved, 3))?;
 
     // Owner-side shadow comparison. The old code incorrectly alerts on five.
-    let mut shadow = ShadowGate::new(&service, |xs| xs.iter().filter(|&&x| x > 200).count() >= 5)?;
+    let mut shadow =
+        ShadowGate::new_u32(&service, |xs| xs.iter().filter(|&&x| x > 200).count() >= 5)?;
     let windows = [window(4), window(5), window(6)];
     for xs in &windows {
         shadow.observe(xs, &mut Fuel::new(service.work()))?;
@@ -65,7 +66,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut ledger = MemoryLedger::default();
     for (i, xs) in windows.iter().enumerate() {
         let permit = service.permit(&mut ledger, SINK, id(i as u64))?;
-        let output = service.run_window(xs, &mut Fuel::new(service.work()), permit)?;
+        let output = service.run_window_u32(xs, &mut Fuel::new(service.work()), permit)?;
         let breach = output.values().next().ok_or("Missing release bit")?;
         println!("Window {i}   authorized breach bit = {breach}");
         assert_eq!(breach, i == 2);
@@ -73,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let again = service.permit(&mut ledger, SINK, id(2))?;
     assert_eq!(
         service
-            .run_window(&windows[2], &mut Fuel::new(service.work()), again)
+            .run_window_u32(&windows[2], &mut Fuel::new(service.work()), again)
             .err(),
         Some(WindowError::Overlap)
     );
@@ -96,7 +97,7 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
         let mut run = || -> Result<(), WindowError> {
             let service = black_box(&service);
             let permit = service.permit(&mut ledger, SINK, id(i))?;
-            let released = service.run_window(
+            let released = service.run_window_u32(
                 black_box(&inputs[(i & 1) as usize]),
                 &mut Fuel::new(service.work()),
                 permit,
@@ -118,7 +119,7 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
         }
         times.sort_by(f64::total_cmp);
         println!(
-            "Prepared {label}   {} fuel   {:.1} ns/window   median of 7 × {RUNS}",
+            "Prepared u32 {label}   {} fuel   {:.1} ns/window   median of 7 × {RUNS}",
             service.work(),
             times[3]
         );

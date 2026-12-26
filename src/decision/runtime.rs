@@ -11,10 +11,13 @@ mod ledger;
 
 pub use ledger::{FileLedger, MemoryLedger, ReleaseClaim, ReleaseLedger};
 
-use super::{Decision, WindowPolicy, expr::Expr};
+use super::{
+    Decision, WindowPolicy,
+    expr::{Expr, Reading},
+};
 use crate::digest::{Digest, Hasher};
 use crate::{Fuel, OutOfFuel};
-use std::{fmt, io};
+use std::{fmt, io, marker::PhantomData};
 
 /// An independent host approval. Use the ID of the reviewed law, even when
 /// preparing an optimized implementation. The sink names a physical trust
@@ -198,7 +201,7 @@ impl PreparedService {
 
     // Validate the public shape before reserving the full cost. Range
     // validation reads the private window, so it runs only after reservation.
-    fn validate(&self, input: &[u64], fuel: &mut Fuel) -> Result<(), WindowError> {
+    fn validate<T: Reading>(&self, input: &[T], fuel: &mut Fuel) -> Result<(), WindowError> {
         if input.len() != self.width {
             return Err(WindowError::Width);
         }
@@ -206,13 +209,13 @@ impl PreparedService {
         let max = self.maximum;
         // Machine maxima are contiguous low bits. One OR reduction catches
         // every out-of-range high bit and visits the full public width.
-        if max < u64::MAX && input.iter().fold(0, |mask, &x| mask | x) > max {
+        if max < T::MAXIMUM && input.iter().fold(0u64, |mask, &x| mask | x.into()) > max {
             return Err(WindowError::Scalar);
         }
         Ok(())
     }
 
-    fn evaluate(&self, input: &[u64]) -> u64 {
+    fn evaluate<T: Reading>(&self, input: &[T]) -> u64 {
         // Only this recipient's final predicates can escape. Intermediate
         // operands and results for other recipients never enter the payload.
         self.outputs.iter().enumerate().fold(0, |bits, (i, expr)| {
@@ -227,6 +230,39 @@ impl PreparedService {
     pub fn run_window(
         &self,
         input: &[u64],
+        fuel: &mut Fuel,
+        permit: WindowPermit<'_>,
+    ) -> Result<ReleasedWindow, WindowError> {
+        self.run(input, fuel, permit)
+    }
+
+    /// Like [`run_window`](Self::run_window), borrowing native 16-bit readings.
+    #[inline]
+    pub fn run_window_u16(
+        &self,
+        input: &[u16],
+        fuel: &mut Fuel,
+        permit: WindowPermit<'_>,
+    ) -> Result<ReleasedWindow, WindowError> {
+        self.run(input, fuel, permit)
+    }
+
+    /// Like [`run_window`](Self::run_window), borrowing native 32-bit readings.
+    /// A 16-bit contract still rejects out-of-range values.
+    #[inline]
+    pub fn run_window_u32(
+        &self,
+        input: &[u32],
+        fuel: &mut Fuel,
+        permit: WindowPermit<'_>,
+    ) -> Result<ReleasedWindow, WindowError> {
+        self.run(input, fuel, permit)
+    }
+
+    #[inline]
+    fn run<T: Reading>(
+        &self,
+        input: &[T],
         fuel: &mut Fuel,
         permit: WindowPermit<'_>,
     ) -> Result<ReleasedWindow, WindowError> {
@@ -294,21 +330,44 @@ impl ReleasedWindow {
 /// Owner-only migration aid for a recipient with a single decision. The
 /// legacy function is trusted host code. It sees the original readings.
 /// No sink or ledger is accessible through this gate.
-pub struct ShadowGate<'a, F> {
+pub struct ShadowGate<'a, F, T = u64> {
     service: &'a PreparedService,
     legacy: F,
+    input: PhantomData<fn(&[T])>,
     observed: u64,
     disagreements: u64,
 }
 
 impl<'a, F: FnMut(&[u64]) -> bool> ShadowGate<'a, F> {
+    /// Compare the prepared predicate with a legacy 64-bit collector.
     pub fn new(service: &'a PreparedService, legacy: F) -> Result<Self, WindowError> {
+        Self::attach(service, legacy)
+    }
+}
+
+impl<'a, F: FnMut(&[u16]) -> bool> ShadowGate<'a, F, u16> {
+    /// Compare directly on the collector's original 16-bit slice.
+    pub fn new_u16(service: &'a PreparedService, legacy: F) -> Result<Self, WindowError> {
+        Self::attach(service, legacy)
+    }
+}
+
+impl<'a, F: FnMut(&[u32]) -> bool> ShadowGate<'a, F, u32> {
+    /// Compare directly on the collector's original 32-bit slice.
+    pub fn new_u32(service: &'a PreparedService, legacy: F) -> Result<Self, WindowError> {
+        Self::attach(service, legacy)
+    }
+}
+
+impl<'a, T: Reading, F: FnMut(&[T]) -> bool> ShadowGate<'a, F, T> {
+    fn attach(service: &'a PreparedService, legacy: F) -> Result<Self, WindowError> {
         if service.outputs.len() != 1 {
             return Err(WindowError::Recipient);
         }
         Ok(Self {
             service,
             legacy,
+            input: PhantomData,
             observed: 0,
             disagreements: 0,
         })
@@ -316,7 +375,7 @@ impl<'a, F: FnMut(&[u64]) -> bool> ShadowGate<'a, F> {
 
     /// Collect aggregate evidence only. A successful call makes no statement
     /// about whether the two decisions agreed on this particular window.
-    pub fn observe(&mut self, input: &[u64], fuel: &mut Fuel) -> Result<(), WindowError> {
+    pub fn observe(&mut self, input: &[T], fuel: &mut Fuel) -> Result<(), WindowError> {
         let next = self.observed.checked_add(1).ok_or(WindowError::Overflow)?;
         self.service.validate(input, fuel)?;
         let decision = self.service.evaluate(input) != 0;

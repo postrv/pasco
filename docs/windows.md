@@ -43,8 +43,8 @@ fn example() -> Result<(), Box<dyn std::error::Error>> {
     let mut ledger = MemoryLedger::default();
     let id = WindowId { epoch: 1, start: 0, tick: 0 };
     let permit = service.permit(&mut ledger, 17, id)?;
-    let readings = [200_u64; 100];
-    let released = service.run_window(&readings, &mut Fuel::new(100), permit)?;
+    let readings = [200_u32; 100];
+    let released = service.run_window_u32(&readings, &mut Fuel::new(100), permit)?;
     assert_eq!(released.sink_id(), 17);
     assert!(released.values().eq([false]));
     Ok(())
@@ -56,8 +56,20 @@ recipient's output expressions. Preparation rejects a different contract,
 an unauthorized recipient, private-only slots or a source requesting more
 fuel or verifier work than the host allows. The contract ID covers the
 nominal unit and machine type. The collector must supply readings in that
-unit. Pass a borrowed slice of `u64` for all input types. The runtime
-rejects any value outside the declared scalar range without narrowing it.
+unit. Pick the entry point matching the collector's actual buffer.
+
+| Borrowed input | Prepared service | Legacy comparison |
+| --- | --- | --- |
+| `&[u16]` | `run_window_u16` | `ShadowGate::new_u16` |
+| `&[u32]` | `run_window_u32` | `ShadowGate::new_u32` |
+| `&[u64]` | `run_window` | `ShadowGate::new` |
+
+Every entry point borrows the original buffer without copying it. When
+the declared scalar can represent every input value, the runtime skips the
+range scan. A wider buffer, such as `u32` readings for a `u16` law, gets
+a full range check before release. The law retains its original thresholds
+and rank precision even for a narrower buffer. Changing storage width
+does not change the grant, fuel charge, schedule or release budget.
 
 A permit borrows the service and the ledger. It moves into one execution
 attempt. An unused permit spends nothing. A wrong service, invalid width
@@ -127,8 +139,10 @@ An implementation that always reports success defeats the policy.
 
 ## Shadowing and timing
 
-For one Boolean slot, `ShadowGate::new(&service, legacy)` runs a trusted
-Rust predicate on the same validated windows as the prepared decision.
+For one Boolean slot, `ShadowGate::new_u32(&service, legacy)` accepts a
+trusted Rust predicate over `&[u32]`. Each call to
+`gate.observe(&readings, &mut fuel)` passes the same validated slice to
+the prepared decision and the predicate.
 The owner can read totals through `observed()` and `disagreements()`.
 The gate has no permit or release path. The legacy predicate sees raw
 input and its own work is outside Pasco fuel accounting. Investigate any
@@ -141,7 +155,8 @@ cargo run --locked --release --example windows -- --bench
 
 The benchmark uses a separate synthetic grant with room for all trials.
 It times permit creation, validation, fuel, ledger claim and execution on
-alternating arrays at the five/six boundary. Each call gets a fresh stream
+alternating borrowed `[u32; 100]` arrays at the five/six boundary.
+Each call gets a fresh stream
 offset and tick. The in-memory path uses no heap allocation, atomic counter
 or mutex per window. Each reported median includes seven samples of
 100,000 calls after warmup. Preparation, collection, durable storage and

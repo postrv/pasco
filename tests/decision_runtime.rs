@@ -322,6 +322,113 @@ fn shadow_observations_only_accumulate_counters() {
 }
 
 #[test]
+fn native_windows_share_release_state_and_shadow_borrows_the_original_buffer() {
+    let s = prepare();
+    let mut ledger = MemoryLedger::default();
+    let mut small = [200u16; 100];
+    small[..5].fill(u16::MAX);
+    let mut medium = [200u32; 100];
+    medium[..6].fill(u32::MAX);
+    let mut fuel = Fuel::new(5 * s.work());
+    let mut old = ShadowGate::new_u16(&s, |xs| {
+        assert!(std::ptr::eq(xs, small.as_slice()));
+        false
+    })
+    .unwrap();
+    old.observe(&small, &mut fuel).unwrap();
+    assert_eq!((old.observed(), old.disagreements()), (1, 0));
+    let mut next = ShadowGate::new_u32(&s, |xs| {
+        assert!(std::ptr::eq(xs, medium.as_slice()));
+        false
+    })
+    .unwrap();
+    next.observe(&medium, &mut fuel).unwrap();
+    assert_eq!((next.observed(), next.disagreements()), (1, 1));
+
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    let out = s.run_window_u16(&small, &mut fuel, p).unwrap();
+    assert!(out.values().eq([false]));
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    assert_eq!(
+        s.run_window_u32(&medium, &mut fuel, p).err(),
+        Some(WindowError::Overlap)
+    );
+    let p = s.permit(&mut ledger, SINK, id(100, 20)).unwrap();
+    let out = s.run_window_u32(&medium, &mut fuel, p).unwrap();
+    assert!(out.values().eq([true]));
+    assert_eq!(fuel.remaining(), 0);
+    assert_eq!(
+        run(&s, &mut ledger, id(100, 20), 200),
+        Err(WindowError::Overlap)
+    );
+}
+
+#[test]
+fn out_of_range_native_inputs_never_reach_the_ledger_or_legacy_code() {
+    let law = Decision::compile(&LAW.replace("u32", "u16")).unwrap();
+    let s = PreparedService::new(law.with_impl(PLAN).unwrap(), grant(&law)).unwrap();
+    let mut ledger = MemoryLedger::default();
+    let mut fuel = Fuel::new(2 * s.work());
+    let mut readings = [200u32; 100];
+    readings[99] = u32::from(u16::MAX) + 1;
+    let mut gate =
+        ShadowGate::new_u32(&s, |_| panic!("invalid input reached legacy code")).unwrap();
+    assert_eq!(gate.observe(&readings, &mut fuel), Err(WindowError::Scalar));
+    assert_eq!((gate.observed(), gate.disagreements()), (0, 0));
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    assert_eq!(
+        s.run_window_u32(&readings, &mut fuel, p).err(),
+        Some(WindowError::Scalar)
+    );
+    assert_eq!(fuel.remaining(), 0);
+    let mut fuel = Fuel::new(s.work());
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    assert_eq!(
+        s.run_window_u16(&[0; 99], &mut fuel, p).err(),
+        Some(WindowError::Width)
+    );
+    assert_eq!(fuel.remaining(), s.work());
+    readings[99] -= 1;
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    let out = s.run_window_u32(&readings, &mut fuel, p).unwrap();
+    assert!(out.values().eq([false]));
+}
+
+#[test]
+fn narrow_buffers_preserve_wide_thresholds_and_full_rank_precision() {
+    let law = Decision::compile(
+        "service Ranges {
+            input batch: Batch<u64, 4>
+            law rank = OrderStatistic(batch, 2) >= 65536
+            law high = CountAtLeast(batch, 4294967296) >= 1
+            law low = CountBelow(batch, 65536) >= 3
+            law edges = Min(batch) <= 0 && Max(batch) >= 65535
+            grant {
+                fuel <= 400 cost oblivious
+                domain release { observe rank, high, low, edges; quota 4 }
+            }
+            emit release <- rank, high, low, edges
+            evolve { preserves exact_output improves work verify <= 2000 }
+        }",
+    )
+    .unwrap();
+    let s = PreparedService::new(law.clone(), grant(&law)).unwrap();
+    let mut ledger = MemoryLedger::default();
+    let mut fuel = Fuel::new(2 * s.work());
+    let p = s.permit(&mut ledger, SINK, id(0, 10)).unwrap();
+    let out = s
+        .run_window_u16(&[u16::MAX, 1, 0, u16::MAX], &mut fuel, p)
+        .unwrap();
+    assert!(out.values().eq([false, false, true, true]));
+    let p = s.permit(&mut ledger, SINK, id(4, 11)).unwrap();
+    let out = s
+        .run_window_u32(&[u32::MAX, 1, 65536, 0], &mut fuel, p)
+        .unwrap();
+    assert!(out.values().eq([true, false, false, true]));
+    assert_eq!(fuel.remaining(), 0);
+}
+
+#[test]
 fn release_state_is_independent_of_private_values_and_choice_of_plan() {
     let law = Decision::compile(LAW).unwrap();
     let anchor = PreparedService::new(law.clone(), grant(&law)).unwrap();

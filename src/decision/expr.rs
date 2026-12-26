@@ -62,21 +62,58 @@ impl Cmp {
     }
 }
 
+// Sealed by this private module. Only these unsigned primitive types can
+// back a window. A reading always converts losslessly to u64.
+pub trait Reading: Copy + Ord + Into<u64> {
+    const MAXIMUM: u64;
+    fn low_bits(x: u64) -> Self;
+}
+
+impl Reading for u16 {
+    const MAXIMUM: u64 = u16::MAX as u64;
+    fn low_bits(x: u64) -> Self {
+        x as Self
+    }
+}
+impl Reading for u32 {
+    const MAXIMUM: u64 = u32::MAX as u64;
+    fn low_bits(x: u64) -> Self {
+        x as Self
+    }
+}
+impl Reading for u64 {
+    const MAXIMUM: u64 = u64::MAX;
+    fn low_bits(x: u64) -> Self {
+        x
+    }
+}
+
+// The language bounds every window at 4,096 readings. Accumulating
+// indicators in 32 bits lets native 32-bit inputs use packed lanes.
+fn count_at_least<T: Reading>(input: &[T], t: u64) -> u64 {
+    // When the contract is wider than the buffer, a threshold above the
+    // largest possible reading always has zero hits. Mask the total after
+    // scanning the full window, including during private rank selection.
+    let threshold = T::low_bits(t);
+    let hits: u32 = input.iter().map(|&x| u32::from(x >= threshold)).sum();
+    u64::from(hits) & 0u64.wrapping_sub(u64::from(t <= T::MAXIMUM))
+}
+
 impl Query {
-    fn eval(self, input: &[u64], scalar: Scalar) -> u64 {
+    fn eval<T: Reading>(self, input: &[T], scalar: Scalar) -> u64 {
         match self {
-            Self::Min => input.iter().copied().min().unwrap_or_default(),
-            Self::Max => input.iter().copied().max().unwrap_or_default(),
-            Self::Count(t) => input.iter().map(|&x| u64::from(x >= t)).sum(),
-            Self::Below(t) => input.iter().map(|&x| u64::from(x < t)).sum(),
+            Self::Min => input.iter().copied().min().map_or(0, Into::into),
+            Self::Max => input.iter().copied().max().map_or(0, Into::into),
+            Self::Count(t) => count_at_least(input, t),
+            Self::Below(t) => input.len() as u64 - count_at_least(input, t),
             Self::Rank(i) => {
                 // Greatest t with at least N-i values >= t. Always perform
                 // all public bit decisions, including on tied inputs.
+                let needed = input.len() as u64 - u64::from(i);
                 let mut rank = 0;
                 for bit in (0..scalar.bits()).rev() {
                     let t = rank | (1u64 << bit);
-                    let count: usize = input.iter().map(|&x| usize::from(x >= t)).sum();
-                    rank |= t & 0u64.wrapping_sub(u64::from(count + usize::from(i) >= input.len()));
+                    rank |= u64::from(count_at_least(input, t) >= needed) << bit;
                 }
                 rank
             }
@@ -100,7 +137,7 @@ fn binary(bits: u128, and: bool) -> u128 {
 }
 
 impl Expr {
-    pub(super) fn eval(&self, input: &[u64], _scratch: &mut [u64]) -> bool {
+    pub(super) fn eval<T: Reading>(&self, input: &[T], _scratch: &mut [u64]) -> bool {
         self.ops.iter().fold(0u128, |s, op| match *op {
             Op::Not => s ^ 1,
             Op::And => binary(s, true),
