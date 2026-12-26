@@ -25,8 +25,29 @@ use std::fmt::Debug;
 /// Invalid input takes precedence over a policy change. A policy change
 /// blocks approval regardless of execution cost and semantic evidence.
 pub fn compare(base: &str, candidate: &str) -> Report {
-    if crate::decision::is_decision(base) || crate::decision::is_decision(candidate) {
+    let kinds = (
+        crate::decision::is_decision(base),
+        crate::decision::is_decision(candidate),
+    );
+    if kinds == (true, true) {
         return crate::decision::compare(base, candidate);
+    }
+    if kinds.0 != kinds.1 {
+        for (side, text, is_decision) in [
+            ("baseline", base, kinds.0),
+            ("candidate", candidate, kinds.1),
+        ] {
+            if is_decision {
+                if let Err(e) = crate::decision::Decision::compile(text) {
+                    return Report::invalid(format!("{side}: {e}"));
+                }
+            } else if let Err(errors) = compile_program(text) {
+                return diagnostic(side, &errors);
+            }
+        }
+        let mut r = Report::new(3, "The service family changed.");
+        r.policy_changes.push("input family".into());
+        return r;
     }
     let base = match compile_program(base) {
         Ok(p) => p,

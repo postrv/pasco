@@ -256,8 +256,15 @@ pub fn run(path: &str, args: &[String]) -> Result<(), String> {
     )
 }
 
-pub fn audit(path: &str, book: &str, rollback: bool) -> Result<(), String> {
-    let source = load(path)?;
+pub fn audit(path: &str, book: &str, rollback: bool, args: &[String]) -> Result<(), String> {
+    let text = read_source(path)?;
+    if pasco::decision::is_decision(&text) {
+        return decisions::audit_source(&text, book, rollback, args);
+    }
+    if !args.is_empty() {
+        return Err("Expected --logbook FILE.".into());
+    }
+    let source = legacy_source(path, &text)?;
     let mut store = Storage::open(Path::new(book), false)?;
     let source = match source {
         Program::Graph(source) => source,

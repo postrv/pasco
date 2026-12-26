@@ -68,8 +68,9 @@ fn lex(source: &str) -> Res<Vec<Token<'_>>> {
 pub(super) fn is_decision(source: &str) -> bool {
     // The input clause is unambiguous and cannot occur in a legacy header.
     lex(source).is_ok_and(|ts| {
-        ts.windows(2)
-            .any(|w| matches!(w,[a,b] if a.text=="{" && b.text=="input"))
+        let mut fields = ts.iter().skip_while(|token| token.text != "{").skip(1);
+        fields.next().is_some_and(|token| token.text == "input")
+            && fields.next().is_some_and(|token| token.text == "batch")
     })
 }
 

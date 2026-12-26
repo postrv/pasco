@@ -20,7 +20,11 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
        pasco diff --law LAW --impl IMPL [--json]
        pasco certify --law LAW --impl IMPL --out NEW.pdc
-       pasco run LAW [--impl IMPL] --batch READINGS...
+       pasco evolve LAW [--logbook FILE [--expect-head HEX]] [--attempts N]
+                    [--verify-total N] [--timeout-ms N] [--impl IMPL | --proposer COMMAND [ARGS...]]
+       pasco rollback LAW --logbook FILE [--expect-head HEX]
+       pasco verify LAW --logbook FILE [--expect-head HEX] [--out NEW.pdc]
+       pasco run LAW [--impl IMPL | --logbook FILE [--expect-head HEX]] --batch READINGS...
        pasco check FILE.pasco
        pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
@@ -156,10 +160,10 @@ fn cli(args: &[String]) -> Result<(), String> {
         [cmd, tail @ ..] if cmd == "certify" => cli::decisions::certify(tail),
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
         [cmd, path, tail @ ..] if cmd == "run" => cli::run(path, tail),
-        [cmd, path, flag, book]
+        [cmd, path, flag, book, rest @ ..]
             if matches!(cmd.as_str(), "verify" | "rollback") && flag == "--logbook" =>
         {
-            cli::audit(path, book, cmd == "rollback")
+            cli::audit(path, book, cmd == "rollback", rest)
         }
         [cmd, path, args @ ..] if matches!(cmd.as_str(), "emit" | "bench") => {
             cli::kernels(cmd, path, args)

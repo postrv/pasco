@@ -2,6 +2,10 @@
 //! A replacement can supply expressions only. Its evidence is re-derived.
 mod checker;
 mod expr;
+pub mod history;
+pub use history::DecisionHistory;
+#[cfg(kani)]
+mod kani;
 mod parser;
 pub mod runtime;
 pub use runtime::*;
@@ -335,6 +339,7 @@ pub fn compare(base: &str, candidate: &str) -> Report {
         r.policy_changes = changes;
         if a.width == b.width && a.scalar == b.scalar && a.unit == b.unit {
             let mut probe = b.clone();
+            probe.verify = probe.verify.min(a.verify);
             for d in &mut probe.domains {
                 if let Some(prior) = a.domains.iter().find(|p| p.name == d.name) {
                     d.views.clone_from(&prior.views);

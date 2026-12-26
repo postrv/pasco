@@ -2,7 +2,7 @@
 //! a public request. The batch is opened by the host after checking source.
 
 use super::transport::Transport;
-use super::{Session, Storage, batch, execute, load, with_service};
+use super::{Session, Storage, batch, execute, with_service};
 use pasco::evolution::{GraphPolicy, Record};
 use pasco::frontend::Program;
 use pasco::proof::VerifyFuel;
@@ -22,6 +22,8 @@ struct Options<'a> {
     batch: bool,
     logbook: Option<&'a Path>,
     ledger: Option<&'a Path>,
+    implementation: Option<&'a str>,
+    expected_head: Option<&'a str>,
     sandbox: Option<&'a Path>,
     command: &'a [String],
 }
@@ -34,6 +36,8 @@ impl<'a> Options<'a> {
             timeout: Duration::from_secs(5),
             batch: false,
             ledger: None,
+            implementation: None,
+            expected_head: None,
             logbook: None,
             sandbox: None,
             command: &[],
@@ -73,6 +77,8 @@ impl<'a> Options<'a> {
                     );
                 }
                 "--logbook" => opts.logbook = Some(Path::new(value)),
+                "--impl" => opts.implementation = Some(value),
+                "--expect-head" => opts.expected_head = Some(value),
                 "--ledger" => opts.ledger = Some(Path::new(value)),
                 "--sandbox" => opts.sandbox = Some(Path::new(value)),
                 "--proposer" => {
@@ -258,8 +264,15 @@ fn write_ledger(path: &Path, history: &[Record]) -> Result<(), String> {
 }
 
 pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
-    let source = load(path)?;
+    let text = super::read_source(path)?;
+    if pasco::decision::is_decision(&text) {
+        return evolve_decision(&text, args);
+    }
+    let source = super::legacy_source(path, &text)?;
     let opts = Options::parse(args, source.policy().max_attempts)?;
+    if opts.implementation.is_some() || opts.expected_head.is_some() {
+        return Err("--impl and --expect-head require a decision service.".into());
+    }
     if opts.sandbox.is_some() && matches!(source, Program::Flock(_)) {
         return Err("Sandbox modules use the PGQ1 weight graph protocol.".into());
     }
@@ -318,4 +331,139 @@ pub fn evolve(path: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         },
     )
+}
+
+/// Framed UTF-8 requests. The proposer never gets a live binding. Strip
+/// author comments from the public input and only return synthetic witnesses.
+fn decision_request(
+    source: &str,
+    book: &pasco::decision::DecisionHistory,
+    remaining: usize,
+    feedback: &str,
+) -> Vec<u8> {
+    use pasco::diff::quote;
+    let public = source
+        .lines()
+        .map(|s| {
+            let s = s.split_once("//").map_or(s, |(prefix, _)| prefix);
+            s.split_once('#').map_or(s, |(prefix, _)| prefix)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = book.active();
+    let cost = d.cost();
+    format!(
+        concat!(
+            r#"{{"schema":"pasco.propose/v1","law":{},"contract_id":"{}","#,
+            r#""impl_id":"{}","head":"{}","work":{},"depth":{},"verify":{},"previous":{}}}"#
+        ),
+        quote(&public),
+        book.contract_id(),
+        d.impl_id(),
+        book.head_digest(),
+        cost.work,
+        cost.depth,
+        d.verify_limit().min(remaining),
+        feedback
+    )
+    .into_bytes()
+}
+
+fn evolve_decision(source: &str, args: &[String]) -> Result<(), String> {
+    use pasco::decision::{DecisionHistory, history::MAX_PROPOSAL};
+    use pasco::evolution::MAX_RECORDS;
+    let opts = Options::parse(args, MAX_RECORDS)?;
+    let file = opts.implementation;
+    let pin = opts.expected_head;
+    if opts.batch
+        || (pin.is_some() && opts.logbook.is_none())
+        || opts.sandbox.is_some()
+        || opts.ledger.is_some()
+        || (file.is_some() && !opts.command.is_empty())
+        || opts.attempts == 0
+    {
+        return Err("Expected decision options --logbook [--expect-head HEX], --attempts, --verify-total, --timeout-ms and either --impl or --proposer.".into());
+    }
+    let mut store = opts
+        .logbook
+        .map(|p| Storage::open(p, pin.is_none()))
+        .transpose()?;
+    let mut history = match &store {
+        Some(store) if store.bytes().is_some() => {
+            super::decisions::open_history(source, store, pin)?
+        }
+        _ => DecisionHistory::new(source)?,
+    };
+    let mut budget = VerifyFuel::new(opts.total.min(pasco::logbook::MAX_REPLAY_VERIFY));
+    let mut feedback = String::from("null");
+    let mut transport = match opts.command {
+        [] => None,
+        [s] if s == "builtin" => None,
+        _ => Some(opts.spawn(MAX_PROPOSAL + 36, false)?),
+    };
+    let mut declined = false;
+    let mut admissions = Vec::new();
+    for _ in 0..opts.attempts {
+        let head = history.head_digest();
+        let draft = if let Some(child) = &mut transport {
+            let Some(reply) = child.exchange(decision_request(
+                source,
+                &history,
+                budget.remaining(),
+                &feedback,
+            ))?
+            else {
+                break;
+            };
+            let Some(raw) = reply
+                .strip_prefix(b"PDI1")
+                .and_then(|x| x.strip_prefix(head.as_bytes()))
+            else {
+                return Err("Expected a PDI1 proposal bound to the live head.".into());
+            };
+            std::str::from_utf8(raw)
+                .map_err(|_| "Invalid proposal text.")?
+                .to_owned()
+        } else if let Some(path) = file {
+            super::read_source(path)?
+        } else {
+            let Some(draft) = history.active().count_proposal() else {
+                break;
+            };
+            draft
+        };
+        match history.try_upgrade(head, &draft, &mut budget) {
+            Ok(r) => {
+                admissions.push((history.revision(), r.verify_used));
+                feedback = r.json();
+            }
+            Err(r) => {
+                declined = true;
+                if transport.is_none() {
+                    return Err(r.human());
+                }
+                eprintln!("Declined proposal. {}", r.message);
+                feedback = r.json();
+            }
+        }
+        if file.is_some() || budget.remaining() == 0 {
+            break;
+        }
+    }
+    if let Some(child) = transport {
+        child.finish()?;
+    }
+    if declined && admissions.is_empty() {
+        return Err("No proposal was admitted.".into());
+    }
+    if let Some(store) = &mut store
+        && (store.bytes().is_none() || !admissions.is_empty())
+    {
+        store.save(&history.encode())?;
+    }
+    for (revision, used) in admissions {
+        println!("Accepted revision {revision}  verify {used}");
+    }
+    super::decisions::summary(&history);
+    Ok(())
 }

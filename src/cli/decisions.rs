@@ -1,7 +1,7 @@
 //! Owner-side utilities. Printing the result of an owner run never posts it.
 use super::{Storage, read_source};
 use pasco::Fuel;
-use pasco::decision::Decision;
+use pasco::decision::{Decision, DecisionHistory};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -70,13 +70,24 @@ fn implementation(law: &Decision, path: &str) -> Result<Decision, String> {
 }
 
 pub fn run(source: &str, args: &[String]) -> Result<(), String> {
-    let law = Decision::compile(source)?;
     let (plan, input) = match args {
-        [flag, imp, batch, tail @ ..] if flag == "--impl" && batch == "--batch" => {
-            (implementation(&law, imp)?, tail)
+        [book, path, batch, tail @ ..] if book == "--logbook" && batch == "--batch" => {
+            (replay(source, path, None)?.active().clone(), tail)
         }
-        [batch, tail @ ..] if batch == "--batch" => (law, tail),
-        _ => return Err("Expected [--impl FILE] --batch READINGS... or --batch -".into()),
+        [book, path, pin, head, batch, tail @ ..]
+            if book == "--logbook" && pin == "--expect-head" && batch == "--batch" =>
+        {
+            (replay(source, path, Some(head))?.active().clone(), tail)
+        }
+        [flag, imp, batch, tail @ ..] if flag == "--impl" && batch == "--batch" => {
+            (implementation(&Decision::compile(source)?, imp)?, tail)
+        }
+        [batch, tail @ ..] if batch == "--batch" => (Decision::compile(source)?, tail),
+        _ => {
+            return Err(
+                "Expected [--impl FILE | --logbook FILE [--expect-head HEX]] --batch READINGS... or --batch -".into(),
+            );
+        }
     };
     let mut fuel = Fuel::new(plan.fuel_limit());
     let values = plan.evaluate(&readings(input, plan.width())?, &mut fuel)?;
@@ -111,4 +122,67 @@ pub fn certify(args: &[String]) -> Result<(), String> {
         }
         _ => Err("Expected --law LAW --impl IMPL --out NEW.pdc".into()),
     }
+}
+
+pub(super) fn summary(history: &DecisionHistory) {
+    let plan = history.active();
+    println!(
+        "revision {}  work {}  depth {}\ncontract_id {}\nimpl_id {}\nhead_digest {}",
+        history.revision(),
+        plan.cost().work,
+        plan.cost().depth,
+        history.contract_id(),
+        plan.impl_id(),
+        history.head_digest()
+    );
+}
+
+fn replay(source: &str, path: &str, pin: Option<&str>) -> Result<DecisionHistory, String> {
+    let store = Storage::open(Path::new(path), false)?;
+    open_history(source, &store, pin)
+}
+
+pub(super) fn open_history(
+    source: &str,
+    store: &Storage,
+    pin: Option<&str>,
+) -> Result<DecisionHistory, String> {
+    let book = DecisionHistory::open(source, store.bytes().ok_or("Missing history.")?, None)?;
+    if pin.is_some_and(|s| s != book.head_digest().to_string()) {
+        return Err("Trusted head mismatch.".into());
+    }
+    Ok(book)
+}
+
+pub(super) fn audit_source(
+    source: &str,
+    path: &str,
+    rollback: bool,
+    args: &[String],
+) -> Result<(), String> {
+    let (pin, out) = match args {
+        [] => (None, None),
+        [flag, s] if flag == "--expect-head" => (Some(s.as_str()), None),
+        [flag, s] if !rollback && flag == "--out" => (None, Some(s)),
+        [a, p, b, d] if !rollback && a == "--expect-head" && b == "--out" => {
+            (Some(p.as_str()), Some(d))
+        }
+        _ if rollback => return Err("Expected [--expect-head HEX]".into()),
+        _ => return Err("Expected [--expect-head HEX] [--out NEW.pdc]".into()),
+    };
+    let mut store = Storage::open(Path::new(path), false)?;
+    let mut history = open_history(source, &store, pin)?;
+    if rollback {
+        history.rollback()?;
+        store.save(&history.encode())?;
+    }
+    if let Some(dest) = out {
+        export(
+            dest,
+            &history.active().certificate().map_err(|r| r.human())?,
+        )?;
+    }
+    summary(&history);
+    println!("Verified {} decision records", history.revision());
+    Ok(())
 }

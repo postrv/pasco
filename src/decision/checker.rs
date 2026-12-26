@@ -125,7 +125,12 @@ impl Problem {
         let mut partitions = vec![BTreeMap::<u64, (u64, u32)>::new(); self.views.len()];
         let mut difference = None;
         for row in 0..(1u32 << atoms.len()) {
-            charge(1 + atoms.len(), report)?;
+            if let Err(e) = charge(1 + atoms.len(), report) {
+                if difference.is_some() {
+                    break;
+                }
+                return Err(e);
+            }
             if demands
                 .iter()
                 .enumerate()
@@ -133,7 +138,12 @@ impl Problem {
             {
                 continue;
             }
-            charge(terms, report)?;
+            if let Err(e) = charge(terms, report) {
+                if difference.is_some() {
+                    break;
+                }
+                return Err(e);
+            }
             let eval = |formula: &Formula| {
                 truth(formula, |a| {
                     atoms.binary_search(&a).is_ok_and(|i| row & (1 << i) != 0)
@@ -207,12 +217,24 @@ impl Problem {
 }
 
 pub(super) fn validate(law: &Decision) -> Verdict<()> {
-    verify(law, law, false).map(|_| ())
+    verify(law, law, false, law.verify).map(|_| ())
 }
 pub(super) fn prove(base: &Decision, candidate: &Decision) -> Verdict<(Report, Vec<u8>)> {
-    verify(base, candidate, true)
+    bounded(base, candidate, base.verify)
 }
-fn verify(base: &Decision, candidate: &Decision, compare: bool) -> Verdict<(Report, Vec<u8>)> {
+pub(super) fn bounded(
+    base: &Decision,
+    candidate: &Decision,
+    limit: usize,
+) -> Verdict<(Report, Vec<u8>)> {
+    verify(base, candidate, true, limit.min(base.verify))
+}
+fn verify(
+    base: &Decision,
+    candidate: &Decision,
+    compare: bool,
+    limit: usize,
+) -> Verdict<(Report, Vec<u8>)> {
     let mut report = Report::new(
         0,
         "All decisions agree and each recipient's outputs factor through its authorized views.",
@@ -242,6 +264,6 @@ fn verify(base: &Decision, candidate: &Decision, compare: bool) -> Verdict<(Repo
             })
             .collect(),
     };
-    let bytes = problem.check(&mut report, base.verify, compare)?;
+    let bytes = problem.check(&mut report, limit, compare)?;
     Ok((report, bytes))
 }

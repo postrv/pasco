@@ -222,3 +222,15 @@ fn split_cli_checks_without_any_private_data() {
             .contains("breach = true")
     );
 }
+
+#[test]
+fn family_detection_and_budget_priority() {
+    let farm = include_str!("../examples/farm.pasco").replace("root", "input");
+    assert_eq!(compare(&farm, &farm).code, 0);
+    assert_eq!(compare(&farm, LATENCY).code, 3);
+    assert_eq!(compare(LATENCY, &farm).code, 3);
+    let easy = LATENCY
+        .replace("OrderStatistic(batch, 94) >= 201ms", "true")
+        .replace("2000", "36");
+    assert_eq!(review(&easy, COUNT).code, 2);
+}
