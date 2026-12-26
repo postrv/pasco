@@ -1,0 +1,122 @@
+# Independent decision checking in Lean
+
+The decision checker consumes the same **PDC1 bytes** that the Rust
+decision verifier exports. Its job is to check two claims for every
+declared recipient, across all fixed-width windows of the declared unsigned
+scalar type.
+
+1. The proposed vector of bits equals the ordered vector of laws.
+2. Two windows with identical authorized views give that recipient identical
+   output vectors. This checks what the complete vector reveals, even when
+   the law combines several correlated tests.
+
+## Reproduce the check
+
+With Elan and `leanprover/lean4:v4.10.0` installed, run the following from
+the repository root. The two certificate paths must be new.
+
+```sh
+cargo build --locked --offline --bin pasco
+work=$(mktemp -d)
+for gate in latency evaluation; do
+    target/debug/pasco certify --law "examples/$gate.law.pasco" \
+      --impl "examples/$gate.impl.pasco" --out "$work/$gate.pdc"
+done
+sh proofs/check.sh "$work/latency.pdc" "$work/evaluation.pdc"
+```
+
+Running [the script](../proofs/check.sh) with no paths checks the proofs
+and built-in tests alone. It builds in a fresh temporary directory and
+uses only the pinned Lean distribution. The Rust library needs no Lean
+installation.
+
+The replay command stops at the first failure. It exits 0 for a successful
+check, 1 for malformed input or tool failure, 2 for a failed equality or
+disclosure condition and 4 for work exhaustion. It has no authority to
+change policy or deploy an implementation.
+
+## What the proofs cover
+
+The key observation is that every scalar threshold cuts a sorted batch into
+two buckets. Counting the upper bucket replaces a rank query whenever the
+only question is whether that rank clears the threshold. Atoms take the
+form `(t, k)`, meaning that at least `k` readings are at least `t`. Counts at
+different thresholds are suffix sums of the same bucket histogram.
+
+- [RankThreshold.lean](../proofs/RankThreshold.lean) defines a reference
+  sort and counter on natural numbers. It proves the rank/count equivalence
+  and the necessity of the count cutoff at positive thresholds.
+- [Bucket.lean](../proofs/Bucket.lean) models readings with
+  `Fin (M + 1)`. It proves the rank, count and count-below rules, including
+  strict comparisons. The intermediate successor of a threshold is computed
+  in a wider domain. At `M`, the test `x > M` reduces to false. Rank zero
+  and rank `N - 1` give the minimum and maximum.
+- [Decision.lean](../proofs/Decision.lean) proves that all real windows
+  occur among the feasible truth assignments. A true atom forces every
+  atom with both a lower or equal threshold and a lower or equal required
+  count. The checker groups output vectors by authorized vectors using a
+  binary trie. `checkDomain_sound` constructs the factorization through that
+  trie, and `partition_refinement` derives the two-window guarantee.
+- [Witness.lean](../proofs/Witness.lean) proves that each feasible assignment
+  on in-bounds atoms has a concrete machine-integer witness. Place the
+  largest required lower bound at each sorted position. The fallback value
+  zero is below every nonconstant threshold. Rust may instead use the top of
+  the lowest bucket to give a more readable example. `checkDomain_iff`
+  proves both directions of the semantic criterion when the atom set covers
+  every expression and all atoms are in range.
+- [PDC.lean](../proofs/PDC.lean) decodes and checks the bounded binary
+  representation. `PDC.replay_sound` proves that whenever replay on a byte
+  string succeeds, decoding those bytes produces a certificate whose
+  domains satisfy both claims. The statement is relative to the Lean
+  decoder's interpretation of the bytes.
+- [DecisionTests.lean](../proofs/DecisionTests.lean) pins the allowed axiom
+  sets with `#guard_msgs`. The replay soundness proof uses `propext` and
+  `Quot.sound`. Other proofs also use `Classical.choice`. The tests exercise
+  malformed frames, scalar bounds, verifier exhaustion, compound disclosures,
+  changed output order, Boolean identities and threshold correlations.
+
+## Wire format
+
+Integers are unsigned and little endian. PDC1 contains public normalized
+expressions. No private readings, destination handles or execution keys
+occur in it.
+
+| Field in order | Encoding |
+| --- | --- |
+| Magic | Four ASCII bytes `PDC1` |
+| Scalar width | u8, one of 16, 32, 64 |
+| Batch width | u16, 1 through 4,096 |
+| Domain count | u8, 1 through 16 |
+| Each domain | u8 positive view count and that many expressions, at most 64 views total |
+| Output count | u8, 1 through 64 |
+| Each output | u8 zero-based domain index, law expression, implementation expression |
+
+Each expression begins with a u16 instruction count from 1 through 128.
+Instructions are postfix. Tags 0 and 1 push false and true. Tag 2 negates
+one operand. Tags 3 and 4 consume two operands for AND and OR. Tag 5 pushes
+an atom with u64 threshold and u16 required count. Both must be positive
+and within the corresponding scalar and batch limits. Fold constants
+before encoding. The final stack must contain exactly one result. The
+checker rejects trailing bytes.
+
+The reader caps a file at 65,536 bytes. The checker permits at most 16
+distinct atoms. For `k` atoms, the charge is one unit per input byte,
+`(1 + k) × 2^k` units for assignments, then one unit per instruction and
+domain for every feasible row. Lean caps total work at 256,000 units.
+The bound is exponential in the atom count. Resource exhaustion cannot
+establish a theorem about a candidate.
+
+## Trust boundary
+
+Run the checker and certificate generator from a trusted revision against
+the independently approved law. Regenerate the evidence for the actual
+candidate. A certificate supplied in isolation could state a different
+law or name different authorized views.
+
+The Lean check covers the normalized semantic statement. The source parser,
+translation into PDC1, syntactic policy comparison, tighter owner budgets,
+cost model, compiled evaluation, physical sink bindings, deduplication and
+window scheduling remain separate responsibilities. Lean does not replay
+the surrounding decision history or legacy PGR1 and PLB1 graph archives.
+The Rust host checks those histories. Keep the expected head independently
+when history freshness matters.

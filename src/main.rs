@@ -18,6 +18,9 @@ use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
        pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
+       pasco diff --law LAW --impl IMPL [--json]
+       pasco certify --law LAW --impl IMPL --out NEW.pdc
+       pasco run LAW [--impl IMPL] --batch READINGS...
        pasco check FILE.pasco
        pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
        pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
@@ -150,6 +153,7 @@ fn legacy(args: &[String]) -> Result<(), &'static str> {
 
 fn cli(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, tail @ ..] if cmd == "certify" => cli::decisions::certify(tail),
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
         [cmd, path, tail @ ..] if cmd == "run" => cli::run(path, tail),
         [cmd, path, flag, book]

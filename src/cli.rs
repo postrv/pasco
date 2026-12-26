@@ -1,4 +1,5 @@
 //! The local CLI acts as the batch owner. Its noticeboard lasts for one invocation.
+pub mod decisions;
 mod review;
 pub use review::review;
 mod evolve;
@@ -52,18 +53,25 @@ fn read_source(path: &str) -> Result<String, String> {
 }
 
 pub fn load(path: &str) -> Result<Program, String> {
-    let source = read_source(path)?;
-    compile_program(&source).map_err(|errors| {
+    legacy_source(path, &read_source(path)?)
+}
+
+fn legacy_source(path: &str, source: &str) -> Result<Program, String> {
+    compile_program(source).map_err(|errors| {
         errors
             .iter()
-            .map(|d| d.render(path, &source))
+            .map(|d| d.render(path, source))
             .collect::<Vec<_>>()
             .join("\n")
     })
 }
 
 pub fn check(path: &str) -> Result<(), String> {
-    let source = match load(path)? {
+    let text = read_source(path)?;
+    if pasco::decision::is_decision(&text) {
+        return decisions::check(&text);
+    }
+    let source = match legacy_source(path, &text)? {
         Program::Graph(source) => source,
         Program::Flock(f) => {
             println!(
@@ -215,7 +223,11 @@ fn display(value: Value) -> String {
 
 pub fn run(path: &str, args: &[String]) -> Result<(), String> {
     // Finish static checks before reading any batch, including stdin.
-    let source = load(path)?;
+    let text = read_source(path)?;
+    if pasco::decision::is_decision(&text) {
+        return decisions::run(&text, args);
+    }
+    let source = legacy_source(path, &text)?;
     let (storage, values) = match args {
         [flag, path, batch, values @ ..] if flag == "--logbook" && batch == "--batch" => {
             (Some(Storage::open(Path::new(path), false)?), values)

@@ -1,0 +1,7 @@
+# Owners approve the promise and the machinery that checks it.
+*.law.pasco @postrv
+/.github/ @postrv
+/proofs/ @postrv
+/src/ @postrv
+/Cargo.toml @postrv
+/Cargo.lock @postrv

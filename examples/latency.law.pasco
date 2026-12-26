@@ -1,0 +1,19 @@
+// Whole milliseconds. The 95th smallest reading must not exceed 200.
+service Latency {
+    input batch: Batch<Milliseconds:u32, 100>
+    law breach = OrderStatistic(batch, 94) >= 201ms
+    grant {
+        fuel <= 3232
+        cost oblivious
+        window disjoint
+        cadence fixed(10)
+        budget 3
+        domain release { observe breach; quota 1 }
+    }
+    emit release <- breach
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 2000
+    }
+}

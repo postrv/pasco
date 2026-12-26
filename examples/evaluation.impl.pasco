@@ -1,0 +1,1 @@
+implement pass = !(CountBelow(batch, 80Score) > 5 || CountBelow(batch, 40Score) > 0)

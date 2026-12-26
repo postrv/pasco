@@ -3,10 +3,18 @@ use super::read_source;
 use pasco::diff::{Report, compare};
 use std::process::ExitCode;
 
-const HELP: &str = "Usage: pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]";
+const HELP: &str = "Usage: pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json] or pasco diff --law LAW --impl IMPL [--json]";
 
 fn run(args: &[&str]) -> Result<Report, String> {
     let (base, candidate) = match args {
+        ["--law", law, "--impl", proposal] | ["--impl", proposal, "--law", law]
+            if !law.starts_with('-') && !proposal.starts_with('-') =>
+        {
+            return Ok(pasco::decision::review(
+                &read_source(law)?,
+                &read_source(proposal)?,
+            ));
+        }
         [base, candidate] | ["--against", base, candidate]
             if !base.starts_with('-') && !candidate.starts_with('-') =>
         {

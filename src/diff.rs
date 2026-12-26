@@ -25,6 +25,9 @@ use std::fmt::Debug;
 /// Invalid input takes precedence over a policy change. A policy change
 /// blocks approval regardless of execution cost and semantic evidence.
 pub fn compare(base: &str, candidate: &str) -> Report {
+    if crate::decision::is_decision(base) || crate::decision::is_decision(candidate) {
+        return crate::decision::compare(base, candidate);
+    }
     let base = match compile_program(base) {
         Ok(p) => p,
         Err(errors) => return diagnostic("baseline", &errors),

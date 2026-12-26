@@ -23,6 +23,7 @@
 )]
 
 pub mod contract;
+pub mod decision;
 pub mod diff;
 pub mod digest;
 pub mod evolution;
