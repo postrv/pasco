@@ -6,11 +6,16 @@ proposer, update a Logbook or publish a result.
 
 ```sh
 cargo build --locked --bin pasco
+target/debug/pasco diff --law examples/latency.law.pasco --impl examples/latency.impl.pasco --json
 target/debug/pasco diff examples/farm.pasco examples/farm.pasco
 target/debug/pasco diff --against examples/farm.pasco examples/farm.pasco --json
 ```
 
-The first file is the approved baseline. The optional `--against` makes
+For [split decisions](decisions.md), the approved law supplies the reference,
+bindings and policy. Only the implementation comes from the proposal.
+See the [CI setup](ci.md) for how to keep them separate.
+
+For complete services the first file is the approved baseline. The optional `--against` makes
 its role explicit. Keep the baseline, checker binary and CI job under
 independent owner control. A check comparing two files supplied by an
 agent cannot establish that the owner authorized either one. A green
@@ -114,3 +119,5 @@ are intended for people. Automate decisions using `code` and `status`.
 
 Rust clients can call [`pasco::diff::compare`](../src/diff.rs) with the
 two source strings and inspect the [report](../src/diff/report.rs).
+For a law and a proposed implementation use
+[`pasco::decision::review`](../src/decision.rs).

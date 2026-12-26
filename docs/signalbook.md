@@ -6,6 +6,15 @@ The first entries describe a batch of 1 to 4,096 unsigned 16-bit weights.
 The [Rust definitions](../src/contract/projection.rs) are shared by the
 source checker, interpreter and graph admission rules.
 
+## Decisions over typed batches
+
+A [decision service](decisions.md) uses a fixed batch of unsigned
+16-, 32- or 64-bit readings with an optional nominal unit. Comparisons
+on ranks, extrema and counts compose into Boolean laws. The checker
+proves ordered output agreement and bounds what each recipient can
+distinguish. [Derived theories](theories.md) pair an executable law with
+a checked alternative. Both costs follow from the operations used.
+
 ## Farm observations
 
 Let `root = Extrema(batch)`, `lo = Min(root)`, `hi = Max(root)` and

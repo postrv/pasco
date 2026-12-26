@@ -421,6 +421,28 @@ pub(super) fn law(source: &str) -> Res<Decision> {
     if hint.is_some_and(|v| v != p.width) {
         return Err(p.err("conflicting input widths"));
     }
+    let mut theories = Names::new();
+    while p.eat("theory") {
+        let key = p.name()?;
+        if p.names.len() >= 64 || p.names.contains_key(&key) {
+            return Err(p.err("duplicate theory or declaration limit exceeded"));
+        }
+        p.expect("{")?;
+        p.expect("law")?;
+        p.expect("=")?;
+        let reference = p.expr()?;
+        p.eat(";");
+        p.expect("implement")?;
+        p.expect("=")?;
+        std::mem::swap(&mut p.names, &mut theories);
+        let plan = p.expr()?;
+        std::mem::swap(&mut p.names, &mut theories);
+        p.eat(";");
+        p.expect("}")?;
+        p.eat(";");
+        p.names.insert(key.clone(), reference);
+        theories.insert(key, plan);
+    }
     while p.eat("law") {
         let key = p.name()?;
         if p.names.len() >= 64 || p.names.contains_key(&key) {
@@ -482,6 +504,7 @@ pub(super) fn law(source: &str) -> Res<Decision> {
         window,
         objective,
         names: p.names,
+        theories,
     })
 }
 
@@ -493,6 +516,7 @@ pub(super) fn implementation(law: &Decision, source: &str) -> Res<Decision> {
     p.unit = law.unit.clone();
     p.width = law.width;
     p.names = law.names.clone();
+    p.names.extend(law.theories.clone());
     let mut candidate = law.clone();
     let mut seen = BTreeSet::new();
     while p.eat("implement") {

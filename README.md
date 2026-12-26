@@ -4,9 +4,56 @@
 
 **Fixed intent. Freedom of execution.**
 
-Pasco is a Rust experiment built around Geoff Huntley's (`@GeoffreyHuntley`) two questions: *what if a programming language shipped a standard theory instead of a standard library?* and *how can an agent optimize execution without gaining permission to spend more, reveal more, or act further?* Untrusted proposers rewrite algorithms behind fixed mathematical contracts while the host independently enforces authority, fuel budgets, information disclosure, and external effects.
+Pasco is a small language for reviewing and improving decisions over
+private data. An owner specifies the result, who may see it and the
+resource budget. An agent proposes an implementation. Pasco checks
+whether every permitted input gives the same result and whether each
+recipient can learn only what the owner approved.
 
-## A 21-Line Service
+The project grew out of Geoff Huntley’s (`@GeoffreyHuntley`) questions
+about shipping a standard theory and letting agents improve algorithms
+without gaining authority. The Rust crate has zero third-party dependencies
+and forbids unsafe code.
+
+## Review an agent's change
+
+Suppose a release bot may learn whether p95 exceeded 200 ms. The
+[owner’s law](examples/latency.law.pasco) selects reading 95 in ascending
+order. An [agent's proposal](examples/latency.impl.pasco) counts the slow
+readings instead. For a window of 100 whole-millisecond readings, which
+count makes those decisions equivalent?
+
+```sh
+cargo build --locked --bin pasco
+pasco=target/debug/pasco
+"$pasco" diff --law examples/latency.law.pasco --impl examples/latency.impl.pasco --json
+```
+
+**Six**. If the 95th reading is at least 201 ms, readings 95 through 100
+all clear the threshold. The reverse holds too. Pasco admits this change
+with exit 0 and reduces logical work from **3,232 to 100**. Review needs
+no private input. Try an incorrect cutoff in a temporary file.
+
+```sh
+work=$(mktemp -d)
+echo 'implement breach = CountAtLeast(batch, 201ms) >= 5' > "$work/wrong.impl.pasco"
+"$pasco" diff --law examples/latency.law.pasco --impl "$work/wrong.impl.pasco" --json
+```
+
+This diff exits **2** with a synthetic window containing 95
+readings at 200 ms and five at 201 ms. The original law reports no
+breach. The proposed change would raise a false alarm.
+
+| What to try next | Guide |
+| --- | --- |
+| Block an agent change that reveals which clause of a private evaluation failed | [Two-window counterexamples and the decision language](docs/decisions.md) |
+| Check a proposal against the protected base revision | [Review outcomes](docs/diff.md) and [CI setup](docs/ci.md) |
+| Run the old Rust predicate in parallel, then release one bit per scheduled window | [Prepared services and ledgers](docs/windows.md) |
+| Let a proposer learn the cutoff from failed attempts, replay and roll back | [Decision histories and the agent protocol](docs/decision-history.md) |
+| Check normalized evidence independently | [Lean proofs and their scope](docs/lean.md) |
+| Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
+
+## A farm graph in 21 lines
 
 Here is the complete [`examples/farm.pasco`](examples/farm.pasco) contract for weighing 16 sheep:
 
@@ -73,7 +120,7 @@ cargo run -- rollback examples/farm.pasco --logbook farm.logbook
 
 Expected readings for steps 2 and 5: owner sees `48 kg`, `63 kg`, `15 kg`, and `Band [10, 20) = true`; yard receives `SpreadFlag(10) = true`. Pass `--batch -` to read private weights from stdin (keeping them out of shell history), `--proposer COMMAND` or `--sandbox MODULE.wasm` to run another optimizer, and `--scalar` on Wasm commands for non-SIMD engines. Both `farm.logbook` and `farm.wasm` must be fresh paths when created.
 
-## How It Works
+## How farm graphs and tagged selection work
 
 ```text
 .pasco source ──▶ Frontend & Grant Checker ──▶ Anchor Service (rev 1)
@@ -135,6 +182,9 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
 
 | File | Demonstrates | Try it |
 | --- | --- | --- |
+| [Latency](examples/latency.law.pasco) | 100 whole-millisecond readings, one p95 breach bit | `cargo run -- evolve examples/latency.law.pasco` |
+| [Evaluation](examples/evaluation.law.pasco) | 95 passing scores and a floor on every score | `cargo run -- diff --law examples/evaluation.law.pasco --impl examples/evaluation.impl.pasco` |
+| [Quality](examples/quality.law.pasco) | Two independently checked manufacturing tolerance rules | `cargo run -- theories examples/quality.law.pasco` |
 | [`examples/farm.pasco`](examples/farm.pasco) | 16-sheep shared `Extrema`, 4 owner views, 1 yard bit; evolves 46→38 fuel, depth 17→5 | `cargo run -- evolve examples/farm.pasco` |
 | [`examples/harvest.pasco`](examples/harvest.pasco) | Named `theory` refinements, `Sorted`, `TopK`, `CountAtLeast`, `SumClamped`; evolves 498→336 fuel | `cargo run -- run examples/harvest.pasco --batch 1 50 65535 42` |
 | [`examples/flock.pasco`](examples/flock.pasco) | Tagged `Flock<16>` selection (`MinSheepCanonical`); reusable lemma cuts depth 15→4 | `cargo run -- evolve examples/flock.pasco` |
@@ -143,6 +193,9 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
 
 | Experiment | What it tests | Command |
 | --- | --- | --- |
+| [`windows`](examples/windows.rs) | Shadow a legacy predicate, enforce a one-use permit and refuse a duplicate | `cargo run --release --example windows` |
+| [`windows --bench`](examples/windows.rs) | Compare prepared rank and count plans on fresh borrowed u32 windows with in-memory claims | `cargo run --release --example windows -- --bench` |
+| [`session_cost`](examples/session_cost.rs) | Measure opening and replay separately from executing an already bound graph | `cargo run --release --example session_cost` |
 | 4-sheep CLI | Zero-one principle comparator search (`449` checks keeps 6-step fallback; `450` finds 4-step `Extrema4`) | `cargo run -- search 450` |
 | [`tags`](examples/tags.rs) | Refinement paradox & 75-ordering tie verifier for tagged ear-tag selectors | `cargo run --example tags` |
 | [`evolution`](examples/evolution.rs) | Live `Service` tie-preservation rules vs. owner-authorized epoch migration | `cargo run --example evolution` |
@@ -165,19 +218,29 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
 | [`docs/kernels.md`](docs/kernels.md) | Native Rust & Wasm SIMD/scalar execution kernels, ABI exports, and paired release benchmarks |
 | [`docs/sandbox.md`](docs/sandbox.md) | Zero-import WebAssembly proposer guest interface and Wasmtime fuel/memory limits |
 | [`docs/agents.md`](docs/agents.md) | Bounded search proposer (`examples/search_proposer.rs`) and menu-only LLM adapter (`tools/llm_proposer.py`) |
-| [`docs/verification.md`](docs/verification.md) | Test suites (`cargo test --all-targets`, `--doc`), 8 structured fuzz suites, and 10 bounded Kani harnesses |
+| [`docs/verification.md`](docs/verification.md) | Test suites (`cargo test --all-targets`, `--doc`), 8 structured fuzz suites, and 14 bounded Kani harnesses |
 
 ## Trust Boundary & Limitations
 
-**Enforced by construction:** Untrusted proposals are bounded byte frames verified against exact output contracts, linear fuel/quota budgets, oblivious cost rules, and per-domain disclosure joins before any state mutation. Guest languages have no I/O or board handles, and `--sandbox` strips all Wasm imports under Wasmtime fuel and memory limits.
-
-**Explicitly outside the model:**
-- **Trusted computing base:** The Rust host, parser, checker, Wasm emitter, Wasmtime/Python runner, and OS are trusted. Differential tests and 10 bounded Kani harnesses check local properties, not a formal end-to-end compiler proof.
-- **Physical timing & side channels:** `cost oblivious` guarantees input-independent logical fuel, not constant-time CPU, branch, or cache execution.
-- **Best-effort memory clearing:** Scratch buffers and `Arena` zero wire data on drop via `std::hint::black_box`; safe Rust cannot guarantee physical erasure against compiler or OS copies.
-- **In-memory authority & quotas:** Batch release bits, noticeboard slots, and owner keys live in process memory for one invocation. Durable external effects require host-side persistence and idempotency keys.
-- **Logbook integrity vs. freshness:** `PLB1` SHA-256 digests prove tamper-evident replay against the source contract, without owner signatures or rollback-freshness guarantees; pin a trusted head digest when freshness matters.
-- **Native proposers:** Executables invoked with `--proposer` run with local account OS privileges; use `--sandbox` for untrusted graph proposers.
+- **Evidence.** Lean proves agreement and disclosure for the normalized
+  PDC1 decision statement. Rust still translates the source, enforces grants
+  and costs, evaluates the implementation and replays history. The graph and
+  tagged-selection checkers also run in Rust. See the [verification
+  guide](docs/verification.md) for the exact checks and their bounds.
+- **Resource limits.** Proof search is bounded. A review can return
+  `unknown` and block admission. Oblivious work means input-independent
+  logical charges. Processor timing, caches and physical erasure remain
+  outside the model.
+- **Releases.** The trusted host controls input selection, clocks, sink
+  identities, epochs and actual delivery. The file ledger supports at-most-once
+  claims on a trusted local filesystem. Delivery retries require separate
+  deduplication. CLI previews are owner diagnostics.
+- **History.** PLB1 and PLB2 detect inconsistent records. A valid old
+  archive can still replay. Preserve an independent trusted head and
+  protect the release ledger against rollback.
+- **Processes.** Native proposers run with the local account's OS privileges.
+  Use implementation files for untrusted decision proposals. The existing
+  Wasmtime sandbox accepts graph proposers only.
 
 ## License
 

@@ -1,7 +1,8 @@
 # Checking the verifier
 
 Run from the repository root. The core crate has no third-party dependencies.
-The [Wasm differential tests](../tests/wasm.rs) use Node.js when installed.
+The [decision proposer tests](../tests/decision_agent.rs) use Python 3
+with its standard library. The [Wasm differential tests](../tests/wasm.rs) use Node.js when installed.
 The [sandbox tests](sandbox.md) use a local Python environment with Wasmtime.
 The [model adapter tests](agents.md#checks) use an offline model stand-in.
 None of these checks require sending a batch to another party.
@@ -47,8 +48,8 @@ PASCO_FUZZ_SEED=20261225 PASCO_FUZZ_ROUNDS=10000 cargo test --locked --test stru
 With Elan and Lean 4.10.0 installed, type-check the proofs and run the
 binary decoder, disclosure and budget tests. Pass PDC1 paths to check
 specific certificates as described in [Lean replay](lean.md). The separate
-rank test compares the Lean model with Rust, scalar Wasm and SIMD Wasm on
-404 synthetic windows. It also requires Node.js.
+rank test compares the Lean model with both Rust decision plans and the
+legacy Rust, scalar Wasm and SIMD Wasm graphs on 404 synthetic windows. It also requires Node.js.
 
 ```sh
 sh proofs/check.sh

@@ -234,3 +234,40 @@ fn family_detection_and_budget_priority() {
         .replace("2000", "36");
     assert_eq!(review(&easy, COUNT).code, 2);
 }
+
+#[test]
+fn whole_file_review_protects_the_grant_and_split_review_checks_the_algorithm() {
+    let same_view = LATENCY.replace(
+        "OrderStatistic(batch, 94) >= 201ms",
+        "CountAtLeast(batch, 201ms) >= 6",
+    );
+    // The named law itself is also the observation grant. Replacing that
+    // definition in an owner file needs review even when it is equivalent.
+    assert_eq!(compare(LATENCY, &same_view).code, 3);
+    assert_eq!(review(LATENCY, COUNT).code, 0);
+    // If the grant has an independent fixed definition, the unprivileged
+    // output expression can change under it.
+    let fixed = |s: &str| s.replace("observe breach", "observe CountAtLeast(batch, 201ms) >= 6");
+    let report = compare(&fixed(LATENCY), &fixed(&same_view));
+    assert_eq!(report.code, 0);
+    assert_eq!(report.improves, Some(true));
+}
+
+#[test]
+fn budget_and_atom_bounds_block_even_true_tautologies() {
+    let base = law("u64", "true")
+        .replace("3000", "10000")
+        .replace("4000", "256000");
+    // 15 * 2^14 fits with the additional row and byte charges.
+    // 16 * 2^15 exceeds the entire allowance even before those charges.
+    for (n, code) in [(14, 0), (15, 4), (17, 4)] {
+        let conditions = (1..=n)
+            .map(|i| format!("Max(batch) >= {i}"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        let r = review(&base, &format!("implement flag = true || {conditions}"));
+        assert_eq!(r.code, code, "{r:?}");
+        assert!(r.verify_used <= r.verify_limit.unwrap());
+        assert!(r.witness.is_none());
+    }
+}

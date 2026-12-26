@@ -1,8 +1,23 @@
 # A direction for Pasco
 
-**Proposal for discussion, based on `94fcdca`.** The [Rust experiment](../examples/latency.rs),
-[Lean proofs](../proofs/RankThreshold.lean) and [session benchmark](../examples/session_cost.rs)
-run today. New syntax, commands, release policies and APIs below are proposals.
+**Design record based on `94fcdca`.** The original proposal and experiment
+measurements below describe the starting point. The five phases now have
+working implementations. Use the following guides for current syntax,
+limits and guarantees.
+
+| Phase | Implementation |
+| --- | --- |
+| 1 | [Semantic review and CI exit codes](diff.md) |
+| 2 | [Typed decisions and disclosure](decisions.md) |
+| 3 | [Prepared windows and durable claims](windows.md) |
+| 4 | [Pinned history and proposer feedback](decision-history.md), [Lean replay](lean.md), [CI setup](ci.md) |
+| 5 | [Derived theories](theories.md) |
+
+The latency service now uses u32 whole milliseconds. Its reference costs
+3,232 work units, double the original u16 experiment. Both counting
+implementations cost 100. The independent checker consumes PDC1, the
+normalized decision statement inside PLB2. The original PLB1 and PGR1
+formats remain on the Rust path.
 
 ## What would make someone install Pasco?
 

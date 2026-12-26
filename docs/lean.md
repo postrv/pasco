@@ -13,16 +13,20 @@ scalar type.
 ## Reproduce the check
 
 With Elan and `leanprover/lean4:v4.10.0` installed, run the following from
-the repository root. The two certificate paths must be new.
+the repository root. Use new paths for the certificates.
 
 ```sh
 cargo build --locked --offline --bin pasco
 work=$(mktemp -d)
-for gate in latency evaluation; do
+for gate in latency evaluation quality; do
     target/debug/pasco certify --law "examples/$gate.law.pasco" \
       --impl "examples/$gate.impl.pasco" --out "$work/$gate.pdc"
 done
-sh proofs/check.sh "$work/latency.pdc" "$work/evaluation.pdc"
+for rule in InTolerance NoOutliers; do
+    target/debug/pasco theories examples/quality.law.pasco \
+      --cert "$rule" --out "$work/$rule.pdc"
+done
+sh proofs/check.sh "$work"/*.pdc
 ```
 
 Running [the script](../proofs/check.sh) with no paths checks the proofs

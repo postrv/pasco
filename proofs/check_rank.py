@@ -1,4 +1,4 @@
-"""Compare the Lean model to Pasco's existing Rust and Wasm scalar outputs.
+"""Compare the Lean model to Pasco's Rust decisions and Rust and Wasm graph outputs.
 
 From the repository root, build with cargo build --locked --release --bin pasco
 then run python3 -I proofs/check_rank.py. Requires Node and Lean 4.10 via elan.
@@ -98,6 +98,8 @@ def check(folder):
     oracle = re.findall(r"^oracle (\d+) (\d+)$", output, re.MULTILINE)
     if len(oracle) != len(samples):
         raise ValueError("incomplete Lean output")
+    law = HERE.parent / "examples/latency.law.pasco"
+    plan = HERE.parent / "examples/latency.impl.pasco"
     cases = []
     for i, (xs, line, expected) in enumerate(zip(samples, rows, oracle)):
         rank, count = map(int, expected)
@@ -108,6 +110,14 @@ def check(folder):
         )
         if re.findall(r"owner .*? = (\d+)", raw) != list(expected):
             raise ValueError(f"Rust disagrees on case {i}: {raw}")
+        for flags in ([], ["--impl", plan]):
+            preview = subprocess.check_output(
+                [PASCO, "run", law, *flags, "--batch", "-"],
+                input=line, text=True, timeout=10,
+            )
+            bits = re.findall(r"release +breach = (true|false)$", preview, re.MULTILINE)
+            if bits != [str(rank > 200).lower()]:
+                raise ValueError(f"decision disagrees on case {i} ({flags}): {preview}")
         cases.append([xs, rank, count])
 
     simd, scalar = folder / "simd.wasm", folder / "scalar.wasm"

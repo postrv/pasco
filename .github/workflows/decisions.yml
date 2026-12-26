@@ -1,0 +1,95 @@
+name: Decisions
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Decision review (${{ matrix.checker }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # A separate runner keeps candidate build scripts out of the base check.
+        checker: ${{ fromJSON(github.event_name == 'pull_request' && '["candidate","base"]' || '["candidate"]') }}
+    steps:
+      - name: Check out the proposed revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Check out the approved laws and checkers
+        if: matrix.checker == 'base'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Install Rust and Lean
+        run: |
+          rustup toolchain install 1.98.0 --profile minimal
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan
+          elan toolchain install leanprover/lean4:v4.10.0
+      - name: Review implementations and independently replay their certificates
+        working-directory: ${{ matrix.checker }}
+        shell: bash
+        env:
+          CHECKER: ${{ matrix.checker }}
+        run: |
+          set -euo pipefail
+          if [[ $CHECKER == base && ! -f src/decision.rs && ! -f .github/workflows/decisions.yml ]]; then
+            echo "::warning::Base predates decision support. Bootstrap requires owner review."
+            exit 0
+          fi
+          cargo +1.98.0 build --locked --offline --bin pasco
+          work=$(mktemp -d)
+          gates=(latency evaluation)
+          certs=()
+          if [[ $CHECKER == base && ! -f examples/quality.law.pasco && ! -f .github/workflows/decisions.yml ]]; then
+            echo "::warning::Base predates the quality law. Bootstrap requires owner review."
+          else
+            gates+=(quality)
+            for theory in NoOutliers InTolerance; do
+              target/debug/pasco theories examples/quality.law.pasco \
+                --cert "$theory" --out "$work/$theory.pdc"
+              certs+=("$work/$theory.pdc")
+            done
+          fi
+          for gate in "${gates[@]}"; do
+            law="examples/$gate.law.pasco"
+            impl="examples/$gate.impl.pasco"
+            # Read regular blobs at fixed paths, never a candidate symlink or executable.
+            entry=$(git -C ../candidate ls-tree HEAD -- "$impl")
+            if [[ $entry != "100644 blob "* ]]; then
+              echo "::error::$impl must be a regular, non-executable file"
+              exit 1
+            fi
+            size=$(git -C ../candidate cat-file -s "HEAD:$impl")
+            if (( size > 65536 )); then
+              echo "::error::$impl exceeds 64 KiB"
+              exit 1
+            fi
+            git -C ../candidate cat-file blob "HEAD:$impl" > "$work/$gate.impl.pasco"
+            target/debug/pasco diff --law "$law" --impl "$work/$gate.impl.pasco" --json |
+              tee "$work/$gate.json"
+            jq -es 'length == 1 and (.[0] |
+              .schema == "pasco.diff/v1" and .code == 0 and .status == "admissible"
+              and .policy_changes == [] and .improves == true)' "$work/$gate.json"
+            target/debug/pasco certify --law "$law" --impl "$work/$gate.impl.pasco" \
+              --out "$work/$gate.pdc"
+            certs+=("$work/$gate.pdc")
+          done
+          sh proofs/check.sh "${certs[@]}"
+      - name: Compare the Lean rank model with native decisions and graph backends
+        if: matrix.checker == 'candidate'
+        working-directory: candidate
+        run: |
+          cargo +1.98.0 build --locked --offline --release --bin pasco
+          python3 -I proofs/check_rank.py

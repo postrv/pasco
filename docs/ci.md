@@ -1,0 +1,79 @@
+# Reviewing decision proposals in CI
+
+An agent proposing a faster implementation should change only the
+[latency](../examples/latency.impl.pasco),
+[evaluation](../examples/evaluation.impl.pasco) or
+[quality](../examples/quality.impl.pasco) implementation.
+The corresponding `*.law.pasco` file belongs to the owner. It fixes the
+reference computation, recipients, observations, window policy and
+resource limits. Changes to those files require separate human review.
+
+## What runs
+
+The [Decisions workflow](../.github/workflows/decisions.yml) uses a
+read-only token. It runs two checks on pull requests.
+
+| Check | Rust, Lean and laws come from | Implementations come from |
+| --- | --- | --- |
+| Decision review (candidate) | Proposed merge | Proposed merge |
+| Decision review (base) | PR event's exact `base.sha` | Proposed merge |
+
+The candidate check also runs on pushes to `main`. Each check verifies
+three complete services and the two individual theory rewrites
+`InTolerance` and `NoOutliers` in [the quality law](../examples/quality.law.pasco).
+The candidate also [compares](../proofs/check_rank.py) the latency
+law, counting implementation and original Rust and Wasm graph kernels
+with the Lean model on 404 synthetic windows.
+The base check runs on a fresh runner. It reads only the three fixed
+implementation paths from the proposed Git tree, rejecting symlinks,
+executables and blobs over 64 KiB. It builds and runs the approved checker
+from the base checkout. Neither check accepts prebuilt certificates.
+
+For each split pair the workflow requires a successful
+[`pasco diff`](diff.md), exactly one `pasco.diff/v1` JSON report with code
+0, status `admissible`, no policy changes and `improves: true`. This last
+requirement is specific to the example optimizations. It compares them
+with the law's reference implementation. An improvement over an already
+deployed revision needs a separate live admission check. The logs retain
+the JSON report, including any synthetic counterexample. A failed command
+or malformed report stops review.
+
+Each check generates five fresh PDC1 certificates and checks them with
+[Lean](lean.md). To repeat the candidate checks locally, follow the
+[split review](decisions.md), [certificate replay](lean.md) and
+[quality theory](theories.md) commands. Export each quality theory with
+`--cert` and pass both files to the replay script alongside the three
+service certificates.
+For a base comparison, run those commands in a clean checkout of the
+approved SHA. Supply only the proposed `*.impl.pasco` file to `--impl`
+on both `diff` and `certify`. Keep `--law`, the executables and
+`proofs/check.sh` in the approved checkout.
+
+## Enforce the owner boundary
+
+1. Put [CODEOWNERS](../.github/CODEOWNERS) on the protected branch.
+   In a fork, replace `@postrv` with a trusted maintainer or team with
+   write access. The patterns cover laws, checker sources, build
+   configuration, proofs and the workflow itself. Implementation files
+   remain open to proposals.
+2. Configure a branch rule requiring pull requests, [code owner
+   approval](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-and-branch-protection)
+   for owned files, dismissal of stale approvals, up-to-date branches,
+   and both status checks above. Restrict bypasses. Committing the
+   workflow alone does not configure these repository settings.
+3. Bootstrap the first approved revision manually. When the base predates
+   both the checker and workflow, the base check prints a warning and
+   skips comparison. An older base with decisions but without the quality
+   law or workflow still checks latency and evaluation. Only the candidate
+   check supplies evidence for new services during bootstrap. Require the
+   base check once the approved revision is on the protected branch.
+4. For an incompatible new law, add a separately named example and
+   approve its law and workflow coverage first. Keep existing pairs
+   passing against the old base during the transition. The workflow
+   checks only the named examples. Add every production pair explicitly.
+
+An edited PR workflow can change its own checks. Review such edits and
+keep a required workflow in an independently controlled repository or
+external CI for unattended admission. Never run proposed code with
+deployment credentials. Neither job comments on PRs, merges code,
+deploys a service or releases a private result.

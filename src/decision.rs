@@ -9,6 +9,7 @@ mod kani;
 mod parser;
 pub mod runtime;
 pub use runtime::*;
+pub mod theories;
 
 use crate::diff::Report;
 use crate::digest::{Digest, sha256};
@@ -81,6 +82,7 @@ pub struct Decision {
     domains: Vec<Domain>,
     slots: Vec<Slot>,
     names: BTreeMap<String, Expr>,
+    theories: BTreeMap<String, Expr>,
 }
 
 impl Decision {
@@ -125,7 +127,9 @@ impl Decision {
         )
     }
     fn parse(text: &str) -> Verdict<Self> {
-        parser::law(text).map_err(|e| Box::new(Report::invalid(e)))
+        let owner = parser::law(text).map_err(|e| Box::new(Report::invalid(e)))?;
+        theories::prove(&owner)?;
+        Ok(owner)
     }
     fn checked(text: &str) -> Verdict<Self> {
         let law = Self::parse(text)?;

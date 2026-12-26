@@ -156,8 +156,8 @@ cargo run --locked --release --example windows -- --bench
 The benchmark uses a separate synthetic grant with room for all trials.
 It times permit creation, validation, fuel, ledger claim and execution on
 alternating borrowed `[u32; 100]` arrays at the five/six boundary.
-Each call gets a fresh stream
-offset and tick. The in-memory path uses no heap allocation, atomic counter
+Each call gets a fresh stream offset and tick. The in-memory path uses
+no heap allocation, atomic counter
 or mutex per window. Each reported median includes seven samples of
 100,000 calls after warmup. Preparation, collection, durable storage and
 delivery lie outside the timed loop. Compare the two plans on this workload

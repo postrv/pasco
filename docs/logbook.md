@@ -1,5 +1,8 @@
 # Resuming a verified service
 
+For decision laws, see [PLB2 and pinned replay](decision-history.md).
+This page describes PLB1 graph and tagged selection archives.
+
 A Logbook stores the public evidence Pasco needs to repeat every accepted
 decision. Use a new path for the first command. These examples assume
 `cargo build --release` and run from the project directory.

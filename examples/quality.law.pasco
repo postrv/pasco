@@ -1,0 +1,34 @@
+// A batch of 64 machined parts measured in micrometres.
+// Allow one per side outside 990..=1010 and none outside 980..=1020.
+service Quality {
+    input batch: Batch<Micrometres:u32, 64>
+
+    theory InTolerance {
+        law = OrderStatistic(batch, 1) >= 990Micrometres
+           && OrderStatistic(batch, 62) <= 1010Micrometres
+        implement = CountBelow(batch, 990Micrometres) <= 1
+                 && CountAtLeast(batch, 1011Micrometres) <= 1
+    }
+
+    theory NoOutliers {
+        law = OrderStatistic(batch, 0) >= 980Micrometres
+           && OrderStatistic(batch, 63) <= 1020Micrometres
+        implement = Min(batch) >= 980Micrometres && Max(batch) <= 1020Micrometres
+    }
+
+    law pass = InTolerance && NoOutliers
+    grant {
+        fuel <= 8320
+        cost oblivious
+        window disjoint
+        cadence fixed(1)
+        budget 8
+        domain release { observe pass; quota 1 }
+    }
+    emit release <- pass
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 4000
+    }
+}

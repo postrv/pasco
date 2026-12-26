@@ -124,6 +124,38 @@ pub fn certify(args: &[String]) -> Result<(), String> {
     }
 }
 
+pub fn theories(args: &[String]) -> Result<(), String> {
+    let (file, request) = match args {
+        [law] => (law, None),
+        [law, cert, name, flag, out] if cert == "--cert" && flag == "--out" => {
+            (law, Some((name, out)))
+        }
+        _ => return Err("Expected theories LAW [--cert NAME --out NEW.pdc]".into()),
+    };
+    let decision = Decision::compile(&read_source(file)?)?;
+    let reviews = decision.theory_reviews().map_err(|e| e.human())?;
+    if let Some((name, out)) = request {
+        let review = reviews
+            .iter()
+            .find(|r| &r.name == name)
+            .ok_or("Unknown theory.")?;
+        return export(out, &review.certificate);
+    }
+    println!("{} checked theories", reviews.len());
+    for review in reviews {
+        println!(
+            "{}  work {} -> {}  depth {} -> {}  verify {}",
+            review.name,
+            review.reference.work,
+            review.implementation.work,
+            review.reference.depth,
+            review.implementation.depth,
+            review.verify_used
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn summary(history: &DecisionHistory) {
     let plan = history.active();
     println!(
