@@ -237,6 +237,15 @@ fn family_detection_and_budget_priority() {
 
 #[test]
 fn whole_file_review_protects_the_grant_and_split_review_checks_the_algorithm() {
+    // Changing the contract encoding for theories must preserve existing
+    // pins for a service that declares none.
+    assert_eq!(
+        Decision::compile(LATENCY)
+            .unwrap()
+            .contract_id()
+            .to_string(),
+        "921db1781f7139decb47f5cf5a6cc9fd5334cf1c1c566c413d560a38b6ef1fa5"
+    );
     let same_view = LATENCY.replace(
         "OrderStatistic(batch, 94) >= 201ms",
         "CountAtLeast(batch, 201ms) >= 6",
@@ -245,12 +254,15 @@ fn whole_file_review_protects_the_grant_and_split_review_checks_the_algorithm() 
     // definition in an owner file needs review even when it is equivalent.
     assert_eq!(compare(LATENCY, &same_view).code, 3);
     assert_eq!(review(LATENCY, COUNT).code, 0);
-    // If the grant has an independent fixed definition, the unprivileged
-    // output expression can change under it.
+    // An independent fixed grant still leaves the named reference law
+    // owner-controlled. Only a split-file proposal may replace its execution.
     let fixed = |s: &str| s.replace("observe breach", "observe CountAtLeast(batch, 201ms) >= 6");
     let report = compare(&fixed(LATENCY), &fixed(&same_view));
-    assert_eq!(report.code, 0);
-    assert_eq!(report.improves, Some(true));
+    assert_eq!(report.code, 3);
+    assert_eq!(report.policy_changes, ["theories or helper laws"]);
+    let approved = review(&fixed(LATENCY), COUNT);
+    assert_eq!(approved.code, 0);
+    assert_eq!(approved.improves, Some(true));
 }
 
 #[test]

@@ -219,7 +219,7 @@ impl PreparedService {
         // Only this recipient's final predicates can escape. Intermediate
         // operands and results for other recipients never enter the payload.
         self.outputs.iter().enumerate().fold(0, |bits, (i, expr)| {
-            bits | (u64::from(expr.eval(input, &mut [])) << i)
+            bits | (u64::from(expr.eval(input)) << i)
         })
     }
 

@@ -22,63 +22,111 @@ struct Parser<'a> {
     names: Names,
 }
 
-fn lex(source: &str) -> Res<Vec<Token<'_>>> {
-    if source.len() > crate::frontend::MAX_SOURCE {
-        return Err("source exceeds 64 KiB".into());
+fn diagnostic(source: &str, start: usize, reason: &str) -> String {
+    let before = source.get(..start).unwrap_or_default();
+    let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    format!("line {line}, column {column}, byte {start}: {reason}")
+}
+
+/// Both dispatch and parsing consume this bounded stream. Dispatch stops
+/// at the first two fields so errors in the body reach the right parser.
+struct Lexer<'a> {
+    source: &'a str,
+    rest: &'a str,
+    count: usize,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(source: &'a str) -> Res<Self> {
+        if source.len() > crate::frontend::MAX_SOURCE {
+            return Err("source exceeds 64 KiB".into());
+        }
+        Ok(Self {
+            source,
+            rest: source,
+            count: 0,
+        })
     }
-    let mut rest = source;
-    let mut tokens = Vec::new();
-    while let Some(first) = rest.as_bytes().first() {
-        if first.is_ascii_whitespace() {
-            rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-            continue;
+
+    fn next_token(&mut self) -> Res<Option<Token<'a>>> {
+        let mut rest = self.rest;
+        while let Some(first) = rest.as_bytes().first() {
+            if first.is_ascii_whitespace() {
+                rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                continue;
+            }
+            if rest.starts_with("//") || *first == b'#' {
+                rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+                continue;
+            }
+            let start = self.source.len() - rest.len();
+            if self.count >= 4096 {
+                return Err(diagnostic(self.source, start, "exceeded 4096 tokens"));
+            }
+            let n = if first.is_ascii_alphanumeric() || *first == b'_' {
+                rest.bytes()
+                    .take_while(|x| x.is_ascii_alphanumeric() || *x == b'_')
+                    .count()
+            } else if ["<=", ">=", "<-", "&&", "||", "==", "!="]
+                .iter()
+                .any(|op| rest.starts_with(op))
+            {
+                2
+            } else if b"{}():,;!<>=".contains(first) {
+                1
+            } else {
+                let ch = rest.chars().next().ok_or("bad token")?;
+                return Err(diagnostic(
+                    self.source,
+                    start,
+                    &format!("unexpected character {ch:?}"),
+                ));
+            };
+            let (text, tail) = rest.split_at_checked(n).ok_or("bad token")?;
+            if text.len() > 96 {
+                return Err(diagnostic(self.source, start, "token exceeds 96 bytes"));
+            }
+            self.rest = tail;
+            self.count += 1;
+            return Ok(Some(Token { text, start }));
         }
-        if rest.starts_with("//") || *first == b'#' {
-            rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
-            continue;
-        }
-        if tokens.len() >= 4096 {
-            return Err("exceeded 4096 tokens".into());
-        }
-        let start = source.len() - rest.len();
-        let n = if first.is_ascii_alphanumeric() || *first == b'_' {
-            rest.bytes()
-                .take_while(|x| x.is_ascii_alphanumeric() || *x == b'_')
-                .count()
-        } else if ["<=", ">=", "<-", "&&", "||", "==", "!="]
-            .iter()
-            .any(|op| rest.starts_with(op))
-        {
-            2
-        } else if b"{}():,;!<>=".contains(first) {
-            1
-        } else {
-            return Err(format!("byte {start}: unexpected character"));
-        };
-        let (text, tail) = rest.split_at_checked(n).ok_or("bad token")?;
-        if text.len() > 96 {
-            return Err(format!("byte {start}: token exceeds 96 bytes"));
-        }
-        tokens.push(Token { text, start });
-        rest = tail;
+        Ok(None)
     }
-    Ok(tokens)
+
+    fn decision_header(mut self) -> Res<bool> {
+        while let Some(token) = self.next_token()? {
+            if token.text == "{" {
+                return Ok(self.next_token()?.is_some_and(|t| t.text == "input")
+                    && self.next_token()?.is_some_and(|t| t.text == "batch"));
+            }
+        }
+        Ok(false)
+    }
 }
 
 pub(super) fn is_decision(source: &str) -> bool {
-    // The input clause is unambiguous and cannot occur in a legacy header.
-    lex(source).is_ok_and(|ts| {
-        let mut fields = ts.iter().skip_while(|token| token.text != "{").skip(1);
-        fields.next().is_some_and(|token| token.text == "input")
-            && fields.next().is_some_and(|token| token.text == "batch")
-    })
+    Lexer::new(source)
+        .and_then(Lexer::decision_header)
+        .unwrap_or(false)
 }
 
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Res<Self> {
+        let mut lexer = Lexer::new(source)?;
+        let mut tokens = Vec::new();
+        while let Some(token) = lexer.next_token()? {
+            tokens.push(token);
+        }
         Ok(Self {
             source,
-            tokens: lex(source)?,
+            tokens,
             pos: 0,
             scalar: Scalar::U16,
             unit: String::new(),
@@ -95,7 +143,7 @@ impl<'a> Parser<'a> {
             .map_or(self.source.len(), |t| t.start)
     }
     fn err(&self, reason: &str) -> String {
-        format!("byte {}: {reason}", self.start())
+        diagnostic(self.source, self.start(), reason)
     }
     fn eat(&mut self, s: &str) -> bool {
         if self.peek() == s {

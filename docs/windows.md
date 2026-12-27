@@ -117,17 +117,32 @@ directory with advisory locking and sync, provision a new
 [`FileLedger`](../src/decision/runtime/ledger.rs) once with
 `FileLedger::create(path)`. On restart call `FileLedger::open(path)`.
 Never automatically recreate a missing file. The creation path refuses
-to overwrite an existing ledger. Opening rejects symlinks and special
-files. Each claim uses a nonblocking exclusive file lock, reads and checks
-the current state, and syncs the new checkpoint before unlocking. Treat
-lock contention as a failed claim. Keep the file in place for its lifetime.
+to overwrite an existing ledger. Keep the path and its parents private
+and stable. Opening rejects symlinks and special files. On Unix, Pasco
+compares the path's device and inode with those of the open handle and
+rechecks them under lock before and after each update. Each claim takes
+a nonblocking exclusive file lock. Lock contention fails the claim.
 
 The 116-byte PWL1 checkpoint stores a grant digest, sink, epoch, window
 bounds, tick, spent count and integrity checksum. It contains no readings
-or decisions. A torn write can require operator recovery. A checksum
-detects damage but cannot prevent replacing a file with an older valid
-checkpoint. Protect the state against rollback independently of the public
-proof archive.
+or decisions. A healthy file has two copies, at byte offsets 0 and 4,096,
+for a logical length of 4,212 bytes. The checksummed start offset strictly
+increases across epochs, so it also orders the copies. An empty checkpoint
+precedes the first window, including one beginning at offset zero.
+
+Each claim writes and syncs the missing or older copy first, then writes
+and syncs its mirror before returning any bits. When both copies agree,
+the first write alternates within the epoch. After an interrupted update,
+Pasco uses the newest intact checkpoint. If that claim reached disk but
+delivery never happened, it still counts as spent. Loss of either copy
+after a successful release cannot make the window available again. A
+legacy single-copy PWL1 file upgrades on its next successful claim.
+
+This assumes a trusted local filesystem that honors sync and isolates
+the two writes. A failed read, contradictory copies or two damaged
+checkpoints require investigation. Recover from trusted current state
+only. A checksum cannot prevent restoring an older valid file. Protect the
+ledger against rollback independently of the public proof archive.
 
 The release guarantee is **at most once**. A crash after a durable claim
 can lose a message. If the transport retries, deduplicate delivery by sink

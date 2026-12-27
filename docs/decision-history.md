@@ -91,8 +91,10 @@ The [process tests](../tests/decision_agent.rs) include an independent reader.
 ## Three identities
 
 - `contract_id` commits to the compiled owner service, input type and unit,
-  named reference expressions, ordered output laws, grants and objective.
-  Formatting and comments vanish. Implementation bodies do not set policy.
+  every named reference expression and theory implementation, ordered
+  output laws, grants and objective. Both declaration maps are encoded
+  in name order, including unused entries. Formatting and comments vanish.
+  Separate `*.impl.pasco` proposals never change this identity.
 - `impl_id` commits to the executable expressions, scalar type and width.
   Rolling back restores the original implementation ID.
 - `head_digest` commits to the ordered history, including the predecessor,
@@ -107,6 +109,21 @@ the new head only after successful publication. Coordinate pin updates
 and recovery in the host. A deployment should also bind the approved
 contract and physical recipient independently. A rollback leaves the
 release ledger and spent allowances untouched.
+
+### Migrating a development build
+
+A service without theories retains its v1 contract ID. Earlier development
+builds omitted theory implementations from that ID. Services with theories
+now use a v2 contract ID. Retire any old pins for those services, including
+pins for removed theories. Verify the old history with the original trusted
+build, review the complete law again and admit the desired proposal into a
+fresh history. Archive the old evidence separately. Updating a digest in
+place would bypass this review.
+
+For a live sink, retain the same release ledger and coordinate an
+[owner-approved epoch transition](windows.md#what-counts-as-a-release)
+at the next authorized budget boundary. The new contract cannot reuse
+the old epoch. Changing a contract must never reset spent releases early.
 
 ## PLB2 format and trust boundary
 

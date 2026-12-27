@@ -2,8 +2,8 @@
 use super::{PreparedService, WindowError, WindowId};
 use crate::digest::{Digest, sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
-use std::path::Path;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 /// A sealed transition request. Only the prepared service constructs one.
 /// A custom adapter can inspect the sink and window ID, then apply the
@@ -33,6 +33,7 @@ pub trait ReleaseLedger {
     fn claim(&mut self, claim: ReleaseClaim<'_>) -> Result<(), WindowError>;
 }
 
+#[derive(Eq, PartialEq)]
 struct Progress {
     scope: Digest,
     sink_id: u64,
@@ -182,25 +183,155 @@ impl From<io::Error> for WindowError {
     }
 }
 
-/// Durable, single-sink high-water mark for a trusted local filesystem
-/// supporting advisory file locks and sync. Each claim locks the same inode,
-/// reloads and checks its 116-byte checkpoint, then writes and synchronizes
-/// the new state before unlocking. Contention fails closed. A torn write
-/// blocks future use until an operator restores a trusted current checkpoint.
+// Keep the two writes on distinct 4 KiB blocks. Only the two PWL1 records
+// carry data. The gap is sparse on filesystems that support sparse files.
+const SECOND: u64 = 4096;
+const FILE_SIZE: u64 = SECOND + CHECKPOINT_SIZE as u64;
+
+struct Snapshot {
+    state: MemoryLedger,
+    write_first: u64,
+}
+
+impl Snapshot {
+    // The checksummed start offset already provides a sequence number.
+    // Claims strictly advance it, even across epochs. Empty precedes start 0.
+    fn choose(
+        left: Option<MemoryLedger>,
+        right: Option<MemoryLedger>,
+    ) -> Result<Self, WindowError> {
+        let (state, write_first) = match (left, right) {
+            (None, None) => return Err(WindowError::CorruptLedger),
+            (Some(state), None) => (state, SECOND),
+            (None, Some(state)) => (state, 0),
+            (Some(left), Some(right)) => {
+                let a = left.0.as_ref();
+                let b = right.0.as_ref();
+                match a.map(|p| p.id.start).cmp(&b.map(|p| p.id.start)) {
+                    std::cmp::Ordering::Equal => {
+                        if a != b {
+                            return Err(WindowError::CorruptLedger);
+                        }
+                        // Alternate which copy is updated first on a healthy ledger.
+                        let offset = if a.is_some_and(|p| p.spent % 2 == 1) {
+                            0
+                        } else {
+                            SECOND
+                        };
+                        (left, offset)
+                    }
+                    std::cmp::Ordering::Less => {
+                        Self::check_successor(a, b)?;
+                        (right, 0)
+                    }
+                    std::cmp::Ordering::Greater => {
+                        Self::check_successor(b, a)?;
+                        (left, SECOND)
+                    }
+                }
+            }
+        };
+        Ok(Self { state, write_first })
+    }
+
+    // Two valid but different slots can only straddle one interrupted claim.
+    fn check_successor(
+        older: Option<&Progress>,
+        newer: Option<&Progress>,
+    ) -> Result<(), WindowError> {
+        let next = newer.ok_or(WindowError::CorruptLedger)?;
+        let valid = match older {
+            None => next.spent == 1,
+            Some(prev) => {
+                prev.sink_id == next.sink_id
+                    && prev.id.tick <= next.id.tick
+                    && if prev.id.epoch == next.id.epoch {
+                        prev.scope == next.scope && prev.spent.checked_add(1) == Some(next.spent)
+                    } else {
+                        prev.id.epoch < next.id.epoch
+                            && prev.end <= next.id.start
+                            && next.spent == 1
+                    }
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(WindowError::CorruptLedger)
+        }
+    }
+
+    fn load(file: &mut File) -> Result<Self, WindowError> {
+        let len = file.metadata()?.len();
+        // The old single-slot file stays readable. The first successful
+        // claim extends it by writing the second copy before touching it.
+        if len != CHECKPOINT_SIZE as u64 && !(SECOND..=FILE_SIZE).contains(&len) {
+            return Err(WindowError::CorruptLedger);
+        }
+        let mut read = |offset| {
+            file.seek(SeekFrom::Start(offset))?;
+            let mut buf = [0; CHECKPOINT_SIZE];
+            file.read_exact(&mut buf)?;
+            match MemoryLedger::decode(&buf) {
+                Ok(state) => Ok(Some(state)),
+                Err(WindowError::CorruptLedger) => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let first = read(0)?;
+        let second = if len == FILE_SIZE {
+            read(SECOND)?
+        } else {
+            None
+        };
+        Self::choose(first, second)
+    }
+
+    fn store(&self, file: &mut File) -> Result<(), WindowError> {
+        let bytes = self.state.encode()?;
+        // Update the missing or older copy first. Never overwrite the
+        // newest good copy until its successor is synced. Mirror before
+        // returning a payload so loss of one slot cannot undo a release.
+        for offset in [self.write_first, SECOND - self.write_first] {
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Durable, single-sink high-water mark for a trusted local filesystem.
+/// Each successful claim leaves two synchronized copies on the same locked
+/// inode. Contention, I/O failure and loss of both copies fail closed.
 ///
-/// Keep the directory private. Never rename, replace, truncate or unlink
-/// this file while the destination is live. A fresh ledger is a fresh grant.
-pub struct FileLedger(File);
+/// Keep the directory private. Never replace, truncate or unlink the file
+/// while the destination is live. A fresh ledger is a fresh grant.
+pub struct FileLedger {
+    file: File,
+    path: PathBuf,
+}
+
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    if !a.is_file() || !b.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
 
 impl FileLedger {
     /// Provision an unused path once. Refuses to overwrite any existing file.
     pub fn create(path: impl AsRef<Path>) -> Result<Self, WindowError> {
-        let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let directory = File::open(parent)?;
+        let path = std::path::absolute(path)?;
+        let directory = File::open(path.parent().ok_or(WindowError::CorruptLedger)?)?;
         let mut options = OpenOptions::new();
         options.create_new(true).read(true).write(true);
         #[cfg(unix)]
@@ -208,10 +339,16 @@ impl FileLedger {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut ledger = Self(options.open(path)?);
+        let mut ledger = Self {
+            file: options.open(&path)?,
+            path,
+        };
         ledger.locked(|file| {
-            file.write_all(&MemoryLedger::default().encode()?)?;
-            file.sync_all()?;
+            Snapshot {
+                state: MemoryLedger::default(),
+                write_first: 0,
+            }
+            .store(file)?;
             directory.sync_all()?;
             Ok(())
         })?;
@@ -220,46 +357,101 @@ impl FileLedger {
 
     /// Resume an existing checkpoint. Never creates or repairs the file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, WindowError> {
-        let path = path.as_ref();
-        if !fs::symlink_metadata(path)?.is_file() {
+        let path = std::path::absolute(path)?;
+        let before = fs::symlink_metadata(&path)?;
+        if !before.is_file() {
             return Err(WindowError::CorruptLedger);
         }
-        let mut ledger = Self(OpenOptions::new().read(true).write(true).open(path)?);
-        ledger.locked(|file| Self::read(file).map(|_| ()))?;
+        let file = OpenOptions::new().read(true).write(true).open(&path)?;
+        if !same_file(&before, &file.metadata()?) {
+            return Err(WindowError::CorruptLedger);
+        }
+        let mut ledger = Self { file, path };
+        ledger.locked(|file| Snapshot::load(file).map(drop))?;
         Ok(ledger)
     }
 
-    fn read(file: &mut File) -> Result<MemoryLedger, WindowError> {
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() != CHECKPOINT_SIZE as u64 {
+    fn validate_path(&self) -> Result<(), WindowError> {
+        if !same_file(&fs::symlink_metadata(&self.path)?, &self.file.metadata()?) {
             return Err(WindowError::CorruptLedger);
         }
-        let mut checkpoint = [0; CHECKPOINT_SIZE];
-        file.rewind()?;
-        file.read_exact(&mut checkpoint)?;
-        MemoryLedger::decode(&checkpoint)
+        Ok(())
     }
 
     fn locked(
         &mut self,
         update: impl FnOnce(&mut File) -> Result<(), WindowError>,
     ) -> Result<(), WindowError> {
-        self.0.try_lock().map_err(io::Error::from)?;
-        let result = update(&mut self.0);
-        self.0.unlock()?;
-        result
+        self.file.try_lock().map_err(io::Error::from)?;
+        let result = self
+            .validate_path()
+            .and_then(|()| update(&mut self.file))
+            .and_then(|()| self.validate_path());
+        // Always attempt unlock. Preserve the original error if both fail.
+        result.and(self.file.unlock().map_err(Into::into))
     }
 }
 
 impl ReleaseLedger for FileLedger {
     fn claim(&mut self, claim: ReleaseClaim<'_>) -> Result<(), WindowError> {
         self.locked(|file| {
-            let mut state = Self::read(file)?;
-            state.claim(claim)?;
-            file.rewind()?;
-            file.write_all(&state.encode()?)?;
-            file.sync_all()?;
-            Ok(())
+            let mut snapshot = Snapshot::load(file)?;
+            snapshot.state.claim(claim)?;
+            snapshot.store(file)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(start: u64, spent: u64) -> [u8; CHECKPOINT_SIZE] {
+        MemoryLedger(Some(Progress {
+            scope: Digest::ZERO,
+            sink_id: 42,
+            id: WindowId {
+                epoch: 1,
+                start,
+                tick: spent,
+            },
+            end: start + 100,
+            spent,
+        }))
+        .encode()
+        .unwrap()
+    }
+
+    #[test]
+    fn every_interrupted_write_keeps_the_latest_intact_claim() {
+        let old = checkpoint(0, 1);
+        let new = checkpoint(100, 2);
+        for cut in 0..=CHECKPOINT_SIZE {
+            let mut torn = old;
+            torn[..cut].copy_from_slice(&new[..cut]);
+            for intact in [old, new] {
+                // Before the first sync we may still see the old state.
+                // During the mirror write we must always see the new one.
+                let expected = if intact == new || torn == new {
+                    new
+                } else {
+                    old
+                };
+                for (left, right, repair) in [(torn, intact, 0), (intact, torn, SECOND)] {
+                    let selected = Snapshot::choose(
+                        MemoryLedger::decode(&left).ok(),
+                        MemoryLedger::decode(&right).ok(),
+                    )
+                    .unwrap();
+                    assert_eq!(selected.state.encode().unwrap(), expected, "cut {cut}");
+                    if torn != intact {
+                        // A subsequent claim must leave the newest good
+                        // copy alone until its replacement has been synced.
+                        let first = if torn == new { SECOND - repair } else { repair };
+                        assert_eq!(selected.write_first, first);
+                    }
+                }
+            }
+        }
     }
 }

@@ -137,7 +137,7 @@ fn binary(bits: u128, and: bool) -> u128 {
 }
 
 impl Expr {
-    pub(super) fn eval<T: Reading>(&self, input: &[T], _scratch: &mut [u64]) -> bool {
+    pub(super) fn eval<T: Reading>(&self, input: &[T]) -> bool {
         self.ops.iter().fold(0u128, |s, op| match *op {
             Op::Not => s ^ 1,
             Op::And => binary(s, true),

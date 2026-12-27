@@ -128,9 +128,11 @@ revision and supply only the proposed implementation from the change.
 [CODEOWNERS](../.github/CODEOWNERS) identifies owners. Configure branch
 rules to require their approval for protected changes. For two complete
 services use `pasco diff BASE CANDIDATE`. Changes to grants, input type,
-service name, objective or ordered bindings require owner review. A
-changed authorized view is a policy edit even if it happens to compute
-the same Boolean. See the [JSON format and exit codes](diff.md).
+service name, objective, ordered bindings, named laws or theory bodies
+require owner review. This includes unused helpers and equivalent
+rewrites of owner declarations. Propose a new algorithm in the separate
+implementation file to preserve the [contract ID](decision-history.md#three-identities).
+See the [JSON format and exit codes](diff.md).
 
 ## Expressions and exact checking
 

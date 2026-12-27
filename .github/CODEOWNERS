@@ -1,10 +1,7 @@
-# Owners approve the promise and the machinery that checks it.
-*.law.pasco @postrv
-/.github/ @postrv
-/.cargo/ @postrv
-/proofs/ @postrv
-/src/ @postrv
-/build.rs @postrv
-/rust-toolchain* @postrv
-/Cargo.toml @postrv
-/Cargo.lock @postrv
+# Protect every path by default, including this file and future tooling.
+* @postrv
+
+# Only these data files are reviewed against fixed laws in decisions.yml.
+/examples/latency.impl.pasco
+/examples/evaluation.impl.pasco
+/examples/quality.impl.pasco

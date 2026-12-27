@@ -191,17 +191,20 @@ impl Decision {
         if input.iter().fold(0, |acc, x| acc | *x) > self.scalar.max() {
             return Err("reading outside scalar range".into());
         }
-        Ok(self
-            .slots
-            .iter()
-            .map(|s| s.expr.eval(input, &mut []))
-            .collect())
+        Ok(self.slots.iter().map(|s| s.expr.eval(input)).collect())
     }
 
-    /// Versioned owner identity. Include the exact law, symbols, units, ordered
-    /// bindings and grants. Exclude executable replacements and live sink IDs.
+    /// Versioned owner identity. Bind all named laws and theory implementations,
+    /// even unused ones, along with units, ordered bindings and grants.
+    /// Exclude proposed output replacements and live sink IDs.
     pub fn contract_id(&self) -> Digest {
-        let mut out = b"Pasco decision contract v1\0".to_vec();
+        // Keep existing pins for services without theories. A v1 history
+        // never committed to the implementation selected by a theory name.
+        let mut out = if self.theories.is_empty() {
+            b"Pasco decision contract v1\0".to_vec()
+        } else {
+            b"Pasco decision contract v2\0".to_vec()
+        };
         string(&mut out, &self.name);
         string(&mut out, &self.unit);
         out.push(self.scalar.bits());
@@ -216,10 +219,9 @@ impl Decision {
         out.push(u8::from(self.window.disjoint));
         out.extend(self.window.cadence.unwrap_or(0).to_le_bytes());
         out.extend(self.window.budget.unwrap_or(0).to_le_bytes());
-        out.push(self.names.len() as u8);
-        for (name, expr) in &self.names {
-            string(&mut out, name);
-            encode(&mut out, expr);
+        encode_names(&mut out, &self.names);
+        if !self.theories.is_empty() {
+            encode_names(&mut out, &self.theories);
         }
         out.push(self.domains.len() as u8);
         for d in &self.domains {
@@ -255,6 +257,14 @@ impl Decision {
 fn string(out: &mut Vec<u8>, s: &str) {
     out.extend((s.len() as u16).to_le_bytes());
     out.extend(s.as_bytes());
+}
+
+fn encode_names(out: &mut Vec<u8>, names: &BTreeMap<String, Expr>) {
+    out.push(names.len() as u8);
+    for (name, expr) in names {
+        string(out, name);
+        encode(out, expr);
+    }
 }
 
 fn encode(out: &mut Vec<u8>, expr: &Expr) {
@@ -329,6 +339,10 @@ pub fn compare(base: &str, candidate: &str) -> Report {
         (a.window != b.window, "window"),
         (a.objective != b.objective, "objective"),
         (a.verify != b.verify, "verify"),
+        (
+            a.names != b.names || a.theories != b.theories,
+            "theories or helper laws",
+        ),
         (a.domains != b.domains, "recipient, disclosure or quota"),
         (a.outputs().ne(b.outputs()), "ordered bindings"),
     ] {

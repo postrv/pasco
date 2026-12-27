@@ -157,6 +157,15 @@ Both the native Rust runtime (precompiled execution plans, inline stack storage,
 
 ## Performance
 
+**Prepared latency decisions** on 100 borrowed `u32` readings took
+**564.3 ns per window for rank selection and 18.1 ns for counting**
+(31.2×) on an Apple M1 Max with Rust 1.98.0. Each call includes a new
+permit, fuel reservation, execution and an in-memory ledger claim.
+Preparation, disk sync and delivery are outside the measurement.
+Reproduce with `cargo run --locked --release --example windows -- --bench`.
+These numbers are the medians of three runs, each reporting the median of
+seven samples of 100,000 windows. See [measurement details](docs/windows.md#shadowing-and-timing).
+
 Paired timings on Apple M1 Max (Rust 1.98.0, Node.js 26.13.0), comparing the [initial release (`6d41d82`)](https://github.com/postrv/pasco/tree/6d41d82) and previous release (`34826a5`) against the current build on the **same saved revisions** (median of 3 alternating runs × 7 samples × 500,000 batches; `--iterations 500000`, with identical byte-for-byte Logbooks):
 
 | Workload | Backend | `6d41d82` (ns) | `34826a5` (ns) | Current (ns) | Speedup vs. `34826a5` | Speedup vs. `6d41d82` |

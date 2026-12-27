@@ -4,7 +4,7 @@
 
 use super::{Decision, Domain, Slot, checker};
 use crate::diff::Report;
-use crate::evolution::{Cost, CostImprovement};
+use crate::evolution::Cost;
 
 /// One specialization to the enclosing decision's scalar type, unit and
 /// width. The certificate is a PDC1 statement about a single predicate.
@@ -49,7 +49,7 @@ fn check(decision: &Decision, mut emit: impl FnMut(TheoryReview)) -> Result<(), 
         unit: decision.unit.clone(),
         fuel: decision.fuel,
         verify: decision.verify,
-        objective: CostImprovement::Pareto,
+        objective: decision.objective,
         window: Default::default(),
         domains: Vec::new(),
         slots: Vec::new(),
@@ -88,14 +88,18 @@ fn check(decision: &Decision, mut emit: impl FnMut(TheoryReview)) -> Result<(), 
         base.verify -= report.verify_used;
 
         // No metadata supplied by the author can override the derived cost.
-        // A reusable rule may preserve both measures. Actual upgrades still
-        // have to satisfy the service's strict objective for the whole plan.
+        // A rule with no regressions is reusable even at equal cost. A
+        // tradeoff needs a strict gain under the owner's chosen objective.
+        // The full plan must independently fit its grant and pass admission.
         let Some((reference, implementation)) = report.before.zip(report.after) else {
             return Err(Box::new(Report::invalid("Theory verifier omitted costs.")));
         };
-        if implementation.work > reference.work || implementation.depth > reference.depth {
+        let regresses =
+            implementation.work > reference.work || implementation.depth > reference.depth;
+        if regresses && !decision.objective.accepts(reference, implementation) {
             report.code = 1;
-            report.message = format!("Theory {name} increases work or depth.");
+            report.message =
+                format!("Theory {name} increases work or depth without improving the objective.");
             report.verify_used += used;
             report.verify_limit = Some(decision.verify);
             return Err(Box::new(report));

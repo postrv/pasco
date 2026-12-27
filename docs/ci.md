@@ -53,9 +53,12 @@ on both `diff` and `certify`. Keep `--law`, the executables and
 
 1. Put [CODEOWNERS](../.github/CODEOWNERS) on the protected branch.
    In a fork, replace `@postrv` with a trusted maintainer or team with
-   write access. The patterns cover laws, checker sources, build
-   configuration, proofs and the workflow itself. Implementation files
-   remain open to proposals.
+   write access. The first rule assigns every path, including new files,
+   to the owner. The only exceptions are the three implementation files
+   checked above. Each has a later rule with no owner, following GitHub's
+   [CODEOWNERS syntax](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#example-of-a-codeowners-file).
+   A new implementation file stays owner-controlled until its review
+   job and explicit exception have both been approved.
 2. Configure a branch rule requiring pull requests, [code owner
    approval](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-and-branch-protection)
    for owned files, dismissal of stale approvals, up-to-date branches,

@@ -78,15 +78,20 @@ distinction the release team could learn.
 - Every theory is checked independently, including unused rules and
   rules hidden by a constant result elsewhere. Proof compares just the two
   predicates, with the reference predicate as the sole authorized view.
-  The declaration must preserve or reduce both work and depth. Equal
-  costs are allowed. A live upgrade must still meet the whole service's
-  improvement objective.
+  Equal costs are allowed. Under `pareto(work, depth)` neither work nor
+  depth may grow. An explicit `improves work` permits more depth only for
+  strictly less work. An explicit `improves depth` permits more work only
+  for strictly less depth. The expanded service still has to fit its
+  fuel ceiling, and live admission independently requires a strict
+  improvement over the current plan.
 - One `verify` allowance covers all theory proofs together, in name
   order. Checking the service and checking a candidate each have their own
   allowance of the same size. Exhaustion yields `unknown` in
   [diff](diff.md). A successful rewrite never bypasses the final
   service-wide disclosure, grant or equivalence checks.
-- The owner file controls the names and reference laws. A proposal can
+- The owner file controls the names, reference laws and theory
+  implementations. Changing any of these changes the contract ID,
+  including edits to unused rules. A separate proposal can
   supply only implementations for emitted names. Keep the owner file
   protected in review. A derived rule cannot add a recipient, acquire a
   window, introduce a foreign function or set its own fuel charges.

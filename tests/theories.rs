@@ -1,5 +1,6 @@
 use pasco::Fuel;
-use pasco::decision::{Decision, review};
+use pasco::decision::{Decision, DecisionHistory, review};
+use pasco::diff::compare;
 use pasco::evolution::Cost;
 
 const QUALITY: &str = include_str!("../examples/quality.law.pasco");
@@ -256,7 +257,6 @@ fn cli_exports_only_the_requested_checked_rule_to_a_new_path() {
 
 #[test]
 fn an_existing_upgrade_cannot_silently_rebind_a_changed_rule() {
-    use pasco::decision::DecisionHistory;
     use pasco::proof::VerifyFuel;
 
     let mut book = DecisionHistory::new(QUALITY).unwrap();
@@ -267,17 +267,101 @@ fn an_existing_upgrade_cannot_silently_rebind_a_changed_rule() {
     let original = DecisionHistory::open(QUALITY, &bytes, Some(head)).unwrap();
     assert_eq!(original.active().cost().work, 256);
 
-    // A valid alternative for NoOutliers has the same reference semantics
-    // and work. Replaying the old named proposal would run different code.
-    let changed = QUALITY.replace(
-        "Min(batch) >= 980Micrometres",
-        "CountBelow(batch, 980Micrometres) < 1",
-    );
-    let new = Decision::compile(&changed)
-        .unwrap()
-        .with_impl(FAST)
+    // Both alternatives preserve reference semantics and work, but replaying
+    // the old named proposal against either one would run different code.
+    for changed in [
+        QUALITY.replace(
+            "Min(batch) >= 980Micrometres",
+            "CountBelow(batch, 980Micrometres) < 1",
+        ),
+        QUALITY.replace(
+            "CountBelow(batch, 990Micrometres) <= 1",
+            "CountAtLeast(batch, 990Micrometres) >= 63",
+        ),
+    ] {
+        let new = Decision::compile(&changed)
+            .unwrap()
+            .with_impl(FAST)
+            .unwrap();
+        assert_ne!(new.contract_id(), original.contract_id());
+        assert_ne!(new.impl_id(), original.active().impl_id());
+        let report = compare(QUALITY, &changed);
+        assert_eq!(report.code, 3);
+        assert_eq!(report.policy_changes, ["theories or helper laws"]);
+        assert_eq!(
+            DecisionHistory::open(&changed, &bytes, None)
+                .err()
+                .as_deref(),
+            Some("Decision contract mismatch.")
+        );
+    }
+}
+
+#[test]
+fn unused_declarations_are_owner_controlled_and_canonical_by_name() {
+    let other = ANY.replace("Any", "Other");
+    let source = |defs: &str| rules(defs, "true", 1000);
+    let base = source(&format!("{ANY} {other} law helper = false"));
+    let book = DecisionHistory::new(&base).unwrap();
+    let bytes = book.encode();
+    let reordered = source(&format!("{other} # comment\n {ANY} law helper = false"));
+    assert_eq!(compare(&base, &reordered).code, 0);
+    assert!(DecisionHistory::open(&reordered, &bytes, Some(book.head_digest())).is_ok());
+
+    for changed in [
+        base.replace("CountAtLeast(batch, 1) >= 1", "Max(batch) >= 1"),
+        base.replace("law helper = false", "law helper = true"),
+        base.replace("law helper = false", ""),
+        // Keep the same named reference expression while removing its rewrite.
+        base.replace(&other, "law Other = Max(batch) >= 1"),
+    ] {
+        let candidate = Decision::compile(&changed).unwrap();
+        assert_eq!(candidate.impl_id(), book.active().impl_id());
+        assert_ne!(candidate.contract_id(), book.contract_id());
+        let report = compare(&base, &changed);
+        assert_eq!(report.code, 3);
+        assert_eq!(report.policy_changes, ["theories or helper laws"]);
+        assert_eq!(
+            DecisionHistory::open(&changed, &bytes, None)
+                .err()
+                .as_deref(),
+            Some("Decision contract mismatch.")
+        );
+    }
+}
+
+#[test]
+fn trading_work_for_depth_requires_a_strict_gain_in_the_named_objective() {
+    // Same Boolean, 4 work at depth 7 vs 8 work at depth 6.
+    let serial = "!!(Max(batch) >= 1)";
+    let parallel = "Max(batch) >= 1 && Max(batch) >= 1";
+    for (reference, plan, goal, wrong_goal) in [
+        (serial, parallel, "depth", "work"),
+        (parallel, serial, "work", "depth"),
+    ] {
+        let rule = format!("theory Gate {{ law = {reference} implement = {plan} }}");
+        let baseline = rules(&rule, "Gate", 1000);
+        let source = baseline.replace("pareto(work, depth)", goal);
+        let candidate = "implement pass = Gate";
+        let review = review(&source, candidate);
+        assert_eq!((review.code, review.improves), (0, Some(true)));
+        let mut book = DecisionHistory::new(&source).unwrap();
+        book.try_upgrade(
+            book.head_digest(),
+            candidate,
+            &mut pasco::proof::VerifyFuel::new(1000),
+        )
         .unwrap();
-    assert_eq!(new.contract_id(), original.contract_id());
-    assert_ne!(new.impl_id(), original.active().impl_id());
-    assert!(DecisionHistory::open(&changed, &bytes, None).is_err());
+        assert_eq!(book.active().cost(), review.after.unwrap());
+        assert!(Decision::compile(&baseline).is_err());
+        assert!(Decision::compile(&baseline.replace("pareto(work, depth)", wrong_goal)).is_err());
+        if goal == "depth" {
+            let tight = source.replace("fuel <= 256", "fuel <= 4");
+            assert!(Decision::compile(&tight).is_ok());
+            assert_eq!(pasco::decision::review(&tight, candidate).code, 3);
+        }
+    }
+    let deeper = ANY.replace("CountAtLeast(batch, 1) >= 1", serial);
+    let tied = rules(&deeper, "Any", 1000).replace("pareto(work, depth)", "work");
+    assert!(Decision::compile(&tied).is_err());
 }
