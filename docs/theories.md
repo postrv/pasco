@@ -117,6 +117,8 @@ Each [PDC1 or PDC2 file](lean.md) describes a normalized Boolean problem over a 
 scalar width and batch size. The rule file covers one predicate. The
 service file covers the actual ordered outputs and recipient views.
 Lean independently checks agreement and disclosure for those formulas.
-Rust remains responsible for parsing, normalization, execution, cost
+For standalone PDC, Rust remains responsible for parsing, normalization, execution, cost
 accounting and binding the proof to the reviewed source. Generate the
 evidence from the protected law and actual proposal in CI.
+
+For [physical plans](plans.md), Lean also checks the expanded owner rules and their shared budget directly.

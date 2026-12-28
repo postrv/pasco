@@ -43,6 +43,15 @@ PASCO_FUZZ_SEED=20261225 PASCO_FUZZ_ROUNDS=10000 cargo test --locked --test stru
 - Compare fused endpoint views and shared rank sorting networks against
   unfused shadow graphs and direct selection across widths `1..=65` and `128`.
 
+## Physical plan replay
+
+Run the [physical artifact checks](plans.md) with a separately approved
+typed law. The pinned Lean build includes the decoder, cost and execution
+proofs, theory budgets, plan soundness and the [temporal model](temporal.md).
+After a debug build, `python3 -I tools/test_plans.py` compares Rust and Lean
+verdicts on valid and altered artifacts. Rust also tests every truncation
+of the latency artifact and the ledger behavior after a plan change.
+
 ## Independent decision replay
 
 With Elan and Lean 4.10.0 installed, type-check the proofs and run the

@@ -1,5 +1,7 @@
 # Independent decision checking in Lean
 
+For independent checks of the actual instructions, owner budgets and logical price, use [physical plan review](plans.md). This page covers standalone normalized evidence.
+
 The decision checker consumes the same **PDC1 or PDC2 bytes** that the Rust
 decision verifier exports. Its job is to check two claims for every
 declared recipient, across all fixed-width windows of the declared unsigned
@@ -151,7 +153,7 @@ the independently approved law. Regenerate the evidence for the actual
 candidate. A certificate supplied in isolation could state a different
 law or name different authorized views.
 
-The Lean check covers the normalized semantic statement. The source parser,
+Standalone PDC replay covers the normalized semantic statement. The source parser,
 translation into PDC, syntactic policy comparison, tighter owner budgets,
 cost model, compiled evaluation, physical sink bindings, deduplication and
 window scheduling remain separate responsibilities. Lean does not replay

@@ -1,7 +1,9 @@
 //! Owner-side utilities. Printing the result of an owner run never posts it.
 use super::{Storage, read_source};
 use pasco::Fuel;
+use pasco::decision::plan::{MAX_OWNER_BYTES, MAX_PLAN_BYTES};
 use pasco::decision::{Decision, DecisionHistory};
+use pasco::digest::sha256;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -71,6 +73,11 @@ fn implementation(law: &Decision, path: &str) -> Result<Decision, String> {
 
 pub fn run(source: &str, args: &[String]) -> Result<(), String> {
     let (plan, input) = match args {
+        [flag, path, pin, hash, batch, tail @ ..]
+            if flag == "--plan" && pin == "--expect-plan" && batch == "--batch" =>
+        {
+            (open_plan(source, path, hash)?, tail)
+        }
         [book, path, batch, tail @ ..] if book == "--logbook" && batch == "--batch" => {
             (replay(source, path, None)?.active().clone(), tail)
         }
@@ -85,7 +92,7 @@ pub fn run(source: &str, args: &[String]) -> Result<(), String> {
         [batch, tail @ ..] if batch == "--batch" => (Decision::compile(source)?, tail),
         _ => {
             return Err(
-                "Expected [--impl FILE | --logbook FILE [--expect-head HEX]] --batch READINGS... or --batch -".into(),
+                "Expected [--impl FILE | --plan FILE --expect-plan HEX | --logbook FILE [--expect-head HEX]] --batch READINGS... or --batch -".into(),
             );
         }
     };
@@ -111,6 +118,78 @@ fn export(path: &str, bytes: &[u8]) -> Result<(), String> {
     target.save(bytes)?;
     println!("Wrote {} certificate bytes to {path}", bytes.len());
     Ok(())
+}
+
+pub fn owner(args: &[String]) -> Result<(), String> {
+    let [source, out, path] = args else {
+        return Err("Expected owner LAW --out NEW.pdo".into());
+    };
+    if out != "--out" {
+        return Err("Expected owner LAW --out NEW.pdo".into());
+    }
+    let law = Decision::compile(&read_source(source)?)?;
+    let bytes = law.owner_bytes();
+    if bytes.len() > MAX_OWNER_BYTES {
+        return Err("owner exceeds 384 KiB".into());
+    }
+    export(path, &bytes)?;
+    println!("contract_id {}", law.contract_id());
+    Ok(())
+}
+
+pub fn plan(args: &[String]) -> Result<(), String> {
+    match args {
+        [a, source, b, imp, c, out] if a == "--law" && b == "--impl" && c == "--out" => {
+            let law = Decision::compile(&read_source(source)?)?;
+            let next = implementation(&law, imp)?;
+            let bytes = next.plan_bytes()?;
+            export(out, &bytes)?;
+            println!(
+                "contract_id {}\nimpl_id {}\nplan_digest {}",
+                law.contract_id(),
+                next.impl_id(),
+                sha256(&bytes)
+            );
+            Ok(())
+        }
+        _ => Err("Expected plan --law LAW --impl IMPL --out NEW.pdp".into()),
+    }
+}
+
+fn open_plan(source: &str, path: &str, pin: &str) -> Result<Decision, String> {
+    let expected = pin.parse()?;
+    let law = Decision::compile(source)?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_PLAN_BYTES as u64 {
+        return Err("expected a regular plan file of at most 512 KiB".into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_PLAN_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("{path}: {e}"))?;
+    law.load_plan(&bytes, expected)
+}
+
+pub fn verify_plan(args: &[String]) -> Result<(), String> {
+    match args {
+        [a, source, b, path, c, pin] if a == "--law" && b == "--plan" && c == "--expect-plan" => {
+            let plan = open_plan(&read_source(source)?, path, pin)?;
+            println!(
+                "Verified PDP1  work {}/{}  depth {}",
+                plan.cost().work,
+                plan.fuel_limit(),
+                plan.cost().depth
+            );
+            println!(
+                "contract_id {}\nimpl_id {}\nplan_digest {}",
+                plan.contract_id(),
+                plan.impl_id(),
+                pin
+            );
+            Ok(())
+        }
+        _ => Err("Expected verify-plan --law LAW --plan PLAN.pdp --expect-plan HEX".into()),
+    }
 }
 
 pub fn certify(args: &[String]) -> Result<(), String> {

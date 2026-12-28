@@ -19,6 +19,8 @@ structure Certificate where
   bytes : Nat
   instructions : Nat
   v2 : Bool := false
+  /-- Retain global binding order for the physical checker. -/
+  slotOrder : List Nat := []
 
 private structure Cursor where
   bytes : ByteArray
@@ -76,7 +78,7 @@ private def readExpr (m n : Nat) : Parse Expr := do
 
 -- Match Rust's high-to-low branching order, including when a partial
 -- search already contains a counterexample before the budget runs out.
-private def insertAtom (a : Atom) : List Atom → List Atom
+def insertAtom (a : Atom) : List Atom → List Atom
   | [] => [a]
   | b :: rest =>
     if a.threshold > b.threshold ∨ a.threshold = b.threshold ∧ a.needed > b.needed then
@@ -107,8 +109,10 @@ private def readCertificate : Parse Certificate := do
     domains := domains.push ⟨claims.reverse, [], []⟩
   let slots ← byte
   if slots = 0 ∨ slots > 64 then throw "invalid slot count"
+  let mut order := []
   for _ in [:slots] do
     let index ← byte
+    order := index :: order
     if h : index < domains.size then
       let d := domains[index]
       let law ← readExpr m n
@@ -121,7 +125,7 @@ private def readCertificate : Parse Certificate := do
   if s.pos ≠ s.bytes.size then throw "trailing data"
   let v2 := version == 50
   let atoms := if v2 then s.atoms.foldr insertAtom [] else s.atoms
-  return ⟨m, n, atoms, domains.toList, s.pos, s.instructions, v2⟩
+  return ⟨m, n, atoms, domains.toList, s.pos, s.instructions, v2, order.reverse⟩
 
 def decode (bytes : ByteArray) : Except String Certificate := do
   if bytes.size > maxBytes then throw "oversized certificate"
@@ -140,35 +144,43 @@ private def allRows (c : Certificate) (rows : List (List Atom)) : Bool :=
     covers c.atoms d && checkRows .empty (rows.map fun p => row d (asValues p))
 
 /-- PDC1 charges for every assignment, even impossible ones. -/
-private def checkV1 (c : Certificate) (limit : Nat) : Verdict :=
+private def checkV1 (c : Certificate) (limit : Nat) : Verdict × Nat :=
   let k := c.atoms.length
   let cost := c.bytes + 2 ^ k * (1 + k)
-  if cost > limit then .exhausted else
+  if cost > limit then (.exhausted, 0) else
   let choices := assignments c.atoms
-  if cost + choices.length * (c.instructions + c.domains.length) > limit then
-    .exhausted
-  else if allRows c choices then .accepted else .rejected
+  let total := cost + choices.length * (c.instructions + c.domains.length)
+  if total > limit then (.exhausted, 0)
+  else if allRows c choices then (.accepted, limit - total) else (.rejected, 0)
 
 /-- PDC2 charges once for the encoded problem, the implication matrix and
     the per-slot projection checks. The fallback pays for a path per row
     plus instruction and domain evaluation. Never round the allowance up. -/
-private def checkV2 (c : Certificate) (limit : Nat) : Verdict :=
+private def checkV2 (c : Certificate) (limit : Nat) : Verdict × Nat :=
   let k := c.atoms.length
   let slots := c.domains.foldl (fun n d => n + d.plans.length) 0
   let cost := c.bytes + k * k + slots
-  if cost > limit then .exhausted
-  else if c.domains.all fun d => covers c.atoms d && compositional d then .accepted
+  if cost > limit then (.exhausted, 0)
+  else if c.domains.all fun d => covers c.atoms d && compositional d then
+    (.accepted, limit - cost)
   else
-    let fuel := (limit - cost) / (k + c.instructions + c.domains.length)
+    let perRow := k + c.instructions + c.domains.length
+    let fuel := (limit - cost) / perRow
     let search := explore [] [] fuel c.atoms
     if allRows c search.rows then
-      if search.complete then .accepted else .exhausted
-    else .rejected
+      if search.complete then (.accepted, limit - cost - search.rows.length * perRow)
+      else (.exhausted, 0)
+    else (.rejected, 0)
+
+/-- Return unspent fuel only on success, for a sequence of obligations
+    sharing a single verifier allowance. Every failure ends that sequence. -/
+def checkMetered (c : Certificate) (limit : Nat) : Verdict × Nat :=
+  if c.atoms.length > 16 then (.invalid "too many atoms", 0)
+  else if c.v2 then checkV2 c (min limit maxWork) else checkV1 c (min limit maxWork)
 
 /-- Use this after decode, with a tighter owner budget when available. -/
 def checkWithLimit (c : Certificate) (limit : Nat) : Verdict :=
-  if c.atoms.length > 16 then .invalid "too many atoms"
-  else if c.v2 then checkV2 c (min limit maxWork) else checkV1 c (min limit maxWork)
+  (checkMetered c limit).1
 
 def check (c : Certificate) : Verdict := checkWithLimit c maxWork
 
@@ -198,7 +210,7 @@ private theorem allRows_sound (c : Certificate) (rows : List (List Atom))
   exact holds
 
 private theorem checkV1_sound (c : Certificate) (limit : Nat)
-    (ok : checkV1 c limit = .accepted) : Factors c := by
+    (ok : (checkV1 c limit).1 = .accepted) : Factors c := by
   unfold checkV1 at ok
   dsimp only at ok
   split at ok
@@ -211,7 +223,7 @@ private theorem checkV1_sound (c : Certificate) (limit : Nat)
   · contradiction
 
 private theorem checkV2_sound (c : Certificate) (limit : Nat)
-    (ok : checkV2 c limit = .accepted) : Factors c := by
+    (ok : (checkV2 c limit).1 = .accepted) : Factors c := by
   unfold checkV2 at ok
   dsimp only at ok
   split at ok
@@ -234,7 +246,7 @@ private theorem checkV2_sound (c : Certificate) (limit : Nat)
 
 private theorem factors (c : Certificate) (limit : Nat)
     (ok : checkWithLimit c limit = .accepted) : Factors c := by
-  unfold checkWithLimit at ok
+  unfold checkWithLimit checkMetered at ok
   split at ok
   · contradiction
   split at ok

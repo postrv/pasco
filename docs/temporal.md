@@ -65,6 +65,9 @@ input and produce equal bits whenever the authorized views agree.
 `Temporal.checkedSensor` constructs one from the [decision checker’s
 domain proof](../proofs/Decision.lean). The sensor implementation and raw
 windows may differ on every tick, independently in the two runs.
+[Plan.checkedSensor](../proofs/Plan.lean) also constructs a sensor from
+an accepted [physical plan](plans.md). It restricts samples to the
+approved width and uses the modeled physical execution as its reading.
 
 * With a **public upgrade schedule**, `Temporal.trace_noninterference`
   proves identical actions and silence at every tick if the selected

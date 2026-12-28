@@ -97,6 +97,28 @@ impl Digest {
     }
 }
 
+/// Accept exactly the canonical lowercase hex emitted by [`Digest`].
+impl std::str::FromStr for Digest {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        const BAD: &str = "expected a digest of 64 lowercase hexadecimal digits";
+        if s.len() != 64
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(BAD);
+        }
+        let mut out = [0; 32];
+        for (byte, hex) in out.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
+            *byte = u8::from_str_radix(std::str::from_utf8(hex).map_err(|_| BAD)?, 16)
+                .map_err(|_| BAD)?;
+        }
+        Ok(Self(out))
+    }
+}
+
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for byte in self.0 {

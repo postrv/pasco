@@ -105,17 +105,24 @@ pub struct PreparedService {
 }
 
 impl PreparedService {
-    /// Bind one recipient. Quota zero is private, even for a single Boolean.
-    /// Slot order and multiplicity follow the approved emit statements.
-    pub fn new(decision: Decision, grant: WindowGrant) -> Result<Self, WindowError> {
+    // A host with a tighter policy must refuse the contract before
+    // spending verifier work on the implementation.
+    pub(super) fn check_grant(decision: &Decision, grant: &WindowGrant) -> Result<(), WindowError> {
         if decision.contract_id() != grant.contract_id {
             return Err(WindowError::Contract);
         }
+        if decision.fuel > grant.max_fuel || decision.verify > grant.max_verify {
+            return Err(WindowError::Policy);
+        }
+        Ok(())
+    }
+
+    /// Bind one recipient. Quota zero is private, even for a single Boolean.
+    /// Slot order and multiplicity follow the approved emit statements.
+    pub fn new(decision: Decision, grant: WindowGrant) -> Result<Self, WindowError> {
+        Self::check_grant(&decision, &grant)?;
         let work = decision.cost().work;
-        if decision.fuel > grant.max_fuel
-            || decision.verify > grant.max_verify
-            || work > decision.fuel
-        {
+        if work > decision.fuel {
             return Err(WindowError::Policy);
         }
         let (domain, recipient) = decision

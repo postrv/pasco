@@ -1,6 +1,6 @@
 # Pasco after 7002daf · fixed intent across upgrades
 
-A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). The baseline measurements below are historical. Timings below describe a suggested work order.
+A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). Milestone 16 adds [physical plan admission](docs/plans.md). The measurements from 7002daf and the original proposed work order below are historical.
 
 ## Milestones
 
@@ -54,7 +54,7 @@ python3 -I tools/baseline/scale.py target/debug/pasco --check "$work/scale"
 sh proofs/check.sh "$work"/scale/*.pdc
 ```
 
-### Where independent checking ends
+### Where the original normalized proof ends
 
 Rank and count implementations use 3,232 and 100 logical work units. Both export the same 50 bytes and pass [Lean replay](https://github.com/postrv/pasco/blob/7002daf/proofs/PDC.lean#L145). This is desirable sharing of a mathematical result. It also means those bytes alone do not identify which computation will execute. The current Rust layer handles that distinction. See the [existing trust boundary](https://github.com/postrv/pasco/blob/7002daf/docs/lean.md#trust-boundary).
 

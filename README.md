@@ -53,6 +53,7 @@ breach. The proposed change would raise a false alarm.
 | Check a proposal against the protected base revision | [Review outcomes](docs/diff.md) and [CI setup](docs/ci.md) |
 | Run the old Rust predicate in parallel, then release one bit per scheduled window | [Prepared services and ledgers](docs/windows.md) |
 | Let a proposer learn the cutoff from failed attempts, replay and roll back | [Decision histories and the agent protocol](docs/decision-history.md) |
+| Verify and load the approved executable expressions and price | [Physical plan review](docs/plans.md) |
 | Check normalized evidence independently, including larger gates | [Lean proofs and their scope](docs/lean.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
@@ -234,10 +235,11 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
 
 ## Trust Boundary & Limitations
 
-- **Evidence.** Lean proves agreement and disclosure for the normalized
-  PDC1 or PDC2 decision statement. Rust still translates the source, enforces grants
-  and costs, evaluates the implementation and replays history. The graph and
-  tagged-selection checkers also run in Rust. See the [verification
+- **Evidence.** Lean checks normalized PDC1 and PDC2 statements. For
+  [PDP1 plans](docs/plans.md), it also proves agreement, disclosure and
+  logical costs for the modeled instructions under a separate typed law.
+  Rust translates source, runs the native evaluator, binds physical sinks
+  and replays history. The graph and tagged-selection checkers run in Rust. See the [verification
   guide](docs/verification.md) for the exact checks and their bounds.
 - **Resource limits.** Proof search is bounded. A review can return
   `unknown` and block admission. Oblivious work means input-independent

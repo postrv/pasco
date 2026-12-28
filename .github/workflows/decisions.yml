@@ -85,6 +85,16 @@ jobs:
             target/debug/pasco certify --law "$law" --impl "$work/$gate.impl.pasco" \
               --out "$work/$gate.pdc"
             certs+=("$work/$gate.pdc")
+            # Earlier approved revisions can only replay normalized statements.
+            if [[ $CHECKER == candidate || -f proofs/Plan.lean ]]; then
+              owner="$work/$gate.pdo"
+              plan="$work/$gate.pdp"
+              target/debug/pasco owner "$law" --out "$owner"
+              target/debug/pasco plan --law "$law" --impl "$work/$gate.impl.pasco" --out "$plan"
+              pin=$(sha256sum "$plan" | cut -d ' ' -f 1)
+              target/debug/pasco verify-plan --law "$law" --plan "$plan" --expect-plan "$pin"
+              certs+=(--plan "$owner" "$plan")
+            fi
           done
           if [[ $CHECKER == candidate ]]; then
             python3 -I tools/baseline/scale.py target/debug/pasco --check "$work/scale"
@@ -97,3 +107,4 @@ jobs:
         run: |
           cargo +1.98.0 build --locked --offline --release --bin pasco
           python3 -I proofs/check_rank.py
+          python3 -I tools/test_plans.py

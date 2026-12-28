@@ -8,6 +8,7 @@ pub use history::DecisionHistory;
 #[cfg(kani)]
 mod kani;
 mod parser;
+pub mod plan;
 pub mod runtime;
 pub use runtime::*;
 pub mod theories;
@@ -199,6 +200,12 @@ impl Decision {
     /// even unused ones, along with units, ordered bindings and grants.
     /// Exclude proposed output replacements and live sink IDs.
     pub fn contract_id(&self) -> Digest {
+        sha256(&self.owner_bytes())
+    }
+
+    /// Canonical typed contract for independent owner approval. This is the
+    /// complete preimage of [`Self::contract_id`], including named rules.
+    pub fn owner_bytes(&self) -> Vec<u8> {
         // Keep existing pins for services without theories. A v1 history
         // never committed to the implementation selected by a theory name.
         let mut out = if self.theories.is_empty() {
@@ -239,19 +246,23 @@ impl Decision {
             out.push(s.domain as u8);
             encode(&mut out, &s.law);
         }
-        sha256(&out)
+        out
     }
 
     /// Physical computation identity, scoped to the scalar type and width.
     pub fn impl_id(&self) -> Digest {
-        let mut out = b"Pasco decision implementation v1\0".to_vec();
+        sha256(&self.implementation_bytes())
+    }
+
+    fn implementation_bytes(&self) -> Vec<u8> {
+        let mut out = plan::IMPLEMENTATION.to_vec();
         out.push(self.scalar.bits());
         out.extend((self.width as u16).to_le_bytes());
         out.push(self.slots.len() as u8);
         for s in &self.slots {
             encode(&mut out, &s.expr);
         }
-        sha256(&out)
+        out
     }
 }
 

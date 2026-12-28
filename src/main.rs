@@ -22,6 +22,10 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
        pasco theories LAW [--cert NAME --out NEW.pdc]
        pasco certify --law LAW --impl IMPL --out NEW.pdc
+       pasco owner LAW --out NEW.pdo
+       pasco plan --law LAW --impl IMPL --out NEW.pdp
+       pasco verify-plan --law LAW --plan PLAN.pdp --expect-plan HEX
+       pasco run LAW --plan PLAN.pdp --expect-plan HEX --batch READINGS...
        pasco evolve LAW [--logbook FILE [--expect-head HEX]] [--attempts N]
                     [--verify-total N] [--timeout-ms N] [--impl IMPL | --proposer COMMAND [ARGS...]]
        pasco rollback LAW --logbook FILE [--expect-head HEX]
@@ -161,6 +165,9 @@ fn cli(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, tail @ ..] if cmd == "cases" => cli::cases(tail),
         [cmd, tail @ ..] if cmd == "theories" => cli::decisions::theories(tail),
+        [cmd, tail @ ..] if cmd == "owner" => cli::decisions::owner(tail),
+        [cmd, tail @ ..] if cmd == "plan" => cli::decisions::plan(tail),
+        [cmd, tail @ ..] if cmd == "verify-plan" => cli::decisions::verify_plan(tail),
         [cmd, tail @ ..] if cmd == "certify" => cli::decisions::certify(tail),
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),
         [cmd, path, tail @ ..] if cmd == "run" => cli::run(path, tail),

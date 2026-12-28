@@ -38,6 +38,13 @@ deployed revision needs a separate live admission check. The logs retain
 the JSON report, including any synthetic counterexample. A failed command
 or malformed report stops review.
 
+Each checker that supports [physical plans](plans.md) also exports three
+typed owners and PDP1 artifacts. Rust reloads each artifact against an
+independently computed SHA-256 pin. Lean checks the same artifact against
+the separate typed law. A base revision predating PDP1 runs its original
+normalized checks. The candidate additionally runs the standalone
+[plan conformance tests](../tools/test_plans.py).
+
 Both checks verify five fresh PDC1 certificates with [Lean](lean.md).
 The candidate also runs the [scale fixtures](../tools/baseline/scale.py)
 and replays all 21 successful proofs, including a 16-clause implication
