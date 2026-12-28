@@ -40,9 +40,11 @@ python3 -I examples/test_evaluation.py --fixture "$work/failure.json"
 python3 -I examples/test_evaluation.py
 ```
 
-[Keep the test in pytest](docs/evaluation.md) or [review changes in your
-own CI](docs/review.md). Passing examples establish agreement on those
-inputs. For a proof over every valid input, express the decision in Pasco.
+[Use the bundled pytest helper](docs/pytest.md) to test your own Python
+function without transcribing the law into Python. You can also
+[keep the example as a regression](docs/evaluation.md) or [review changes
+in your own CI](docs/review.md). Passing examples establish agreement on
+those inputs. For a proof over every valid input, express the decision in Pasco.
 
 ## How Pasco works
 

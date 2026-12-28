@@ -1,5 +1,8 @@
 # Test an existing decision with Pasco
 
+For an existing Python project, use the [bundled pytest helper](pytest.md).
+It checks the entire case stream before pytest collects your tests.
+
 Start with an approved decision law. Keep the existing Rust or Python function responsible for computing its result. Run the function locally on the synthetic windows Pasco derives from that law.
 
 ```sh

@@ -78,7 +78,9 @@ jobs:
           tar -xzf "$bundle.tar.gz"
           test -x "$bundle/bin/pasco"
           test -s "$bundle/LICENSE"
+          test -s "$bundle/docs/pytest.md"
           test -s "$bundle/docs/review.md"
+          test -s "$bundle/tools/pasco_pytest.py"
           python=$(command -v python3)
           "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))'
           mkdir "$RUNNER_TEMP/pasco-bin"
@@ -87,6 +89,32 @@ jobs:
           if command -v cargo || command -v rustc; then exit 1; fi
           test "$(pasco --version)" = "pasco $PASCO_VERSION"
           "$python" -I "$bundle/tools/pasco_review.py" --help
+          # Import only the unpacked helper and the Python standard library.
+          "$python" -I -S - "$bundle" <<'PY'
+          from pathlib import Path
+          import sys
+
+          bundle = Path(sys.argv[1]).resolve()
+          sys.path.insert(0, str(bundle / "tools"))
+          from pasco_pytest import cases
+
+          suite = cases(
+              bundle / "examples/evaluation.law.pasco",
+              contract_id="8d0af4515f12776d77d80ebca73cf2ec11d3890528d049d26e430a1ada4f9b7b",
+              recipient="release",
+              pasco=bundle / "bin/pasco",
+          )
+          detected = False
+          for case in suite:
+              enough = sum(x >= 80 for x in case.input) >= 95
+              case.assert_matches(enough and min(case.input) >= 40)
+              try:
+                  case.assert_matches(enough and min(case.input) >= 39)
+              except AssertionError:
+                  detected = True
+          if not detected:
+              raise SystemExit("Bundled helper missed the lowered score floor")
+          PY
           example="$bundle/examples/test_evaluation.py"
           status=0
           failure=$("$python" -I "$example" --floor 39 --save case.json 2>&1) || status=$?

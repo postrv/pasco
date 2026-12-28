@@ -13,6 +13,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("package", Path(__file__).with_name("package.py"))
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
+VERSION = "0.2.1"
 
 
 class PackageTests(unittest.TestCase):
@@ -28,27 +29,29 @@ class PackageTests(unittest.TestCase):
         self.target = package.TARGETS["Linux", "x86_64"]
         self.exe = self.root / "target" / self.target / "release/pasco"
         self.exe.parent.mkdir(parents=True)
-        self.exe.write_bytes(b'#!/bin/sh\n[ "$1" = --version ] || exit 1\necho pasco 0.2.0\n')
+        self.exe.write_text(f'#!/bin/sh\n[ "$1" = --version ] || exit 1\necho pasco {VERSION}\n',
+                            encoding="ascii")
         self.exe.chmod(0o755)
         for attr, value in (("system", "Linux"), ("machine", "x86_64")):
             mock = patch.object(package.platform, attr, return_value=value)
             mock.start()
             self.addCleanup(mock.stop)
 
-    def pack(self, version="0.2.0"):
+    def pack(self, version=VERSION):
         return package.pack(self.root, self.target, version)
 
     def test_contents_modes_and_checksum(self):
         archive, checksum = self.pack()
-        stem = f"pasco-0.2.0-{self.target}"
+        stem = f"pasco-{VERSION}-{self.target}"
         self.assertEqual(archive.name, f"{stem}.tar.gz")
         self.assertEqual(checksum.name, f"{archive.name}.sha256")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(checksum.read_bytes(), f"{digest}  {archive.name}\n".encode())
         with tarfile.open(archive) as bundle:
             names = [f"{stem}/{name}" for name in (
-                "bin/pasco", "LICENSE", "docs/install.md", "docs/review.md",
-                "examples/evaluation.law.pasco", "examples/test_evaluation.py", "tools/pasco_review.py",
+                "bin/pasco", "LICENSE", "docs/install.md", "docs/pytest.md", "docs/review.md",
+                "examples/evaluation.law.pasco", "examples/test_evaluation.py",
+                "tools/pasco_pytest.py", "tools/pasco_review.py",
             )]
             self.assertCountEqual([item.name for item in bundle if item.isfile()], names)
             for item in bundle:
@@ -70,11 +73,11 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(self.pack()[0].read_bytes(), contents)
 
     def test_invalid_version_and_foreign_target(self):
-        for version in ("../0.2.0", "0.2", "v0.2.0", "00.2.0", "0.2.1"):
+        for version in (f"../{VERSION}", "0.2", f"v{VERSION}", f"0{VERSION}", "9.9.9"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 self.pack(version)
         with self.assertRaises(ValueError):
-            package.pack(self.root, package.TARGETS["Darwin", "arm64"], "0.2.0")
+            package.pack(self.root, package.TARGETS["Darwin", "arm64"], VERSION)
         self.assertFalse((self.root / "target/packages").exists())
 
     def test_symlinks_empty_and_missing_files(self):
@@ -94,6 +97,12 @@ class PackageTests(unittest.TestCase):
     def test_broken_binary(self):
         self.exe.write_bytes(b"#!/bin/sh\nexit 1\n")
         with self.assertRaises(subprocess.CalledProcessError):
+            self.pack()
+        self.assertFalse((self.root / "target/packages").exists())
+
+    def test_missing_helper_blocks_packaging(self):
+        (self.root / "tools/pasco_pytest.py").unlink()
+        with self.assertRaisesRegex(ValueError, "pasco_pytest"):
             self.pack()
         self.assertFalse((self.root / "target/packages").exists())
 

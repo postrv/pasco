@@ -37,9 +37,9 @@ Commit the following as `.pasco.json` in the repository root.
 For a Python-only application start with `"required": ["cases"]` and omit
 `implementation`. The base check validates generation of synthetic tests.
 Run the team's Python function against those tests in a **separate
-application job**. For example, adapt the [release test](../examples/test_evaluation.py)
-and run it with pytest. Set `PASCO` to the trusted CLI. Review the contract
-ID and independent oracle whenever adapting the example to another law.
+application job**. Use the [pytest helper](pytest.md) with the reviewed
+contract ID and set `PASCO` to the trusted CLI. Live tests can take their
+expected answers directly from the CLI.
 
 ## Reproduce locally
 
@@ -71,7 +71,7 @@ must block CI too. Uncommitted files are ignored.
 | `controller` | The strategy respects all reachable obligations, including inherited state. Requires `sensor`. | `strategy` |
 | `composition` | The checked sensor plan, monitor, controller, stage work and owner-approved effects fit together. Requires `sensor` and `controller`. | `effects` |
 
-For a [composed evaluation](https://github.com/postrv/pasco/tree/v0.2.0/examples/signalbook)
+For a [composed evaluation](https://github.com/postrv/pasco/tree/v0.2.1/examples/signalbook)
 use the following gate in the same manifest. The effect grant belongs
 to the owner. The candidate can propose a different strategy.
 
@@ -103,7 +103,7 @@ block review. Use `--manifest PATH` to select a different file locally.
 
 ## Add GitHub Actions
 
-1. Review the Linux x86-64 archive digest from the [release](https://github.com/postrv/pasco/releases/tag/v0.2.0).
+1. Review the Linux x86-64 archive digest from the [release](https://github.com/postrv/pasco/releases/tag/v0.2.1).
    Set the repository Actions variable `PASCO_LINUX_SHA256` to its 64 lowercase
    hex digits. The workflow checks that pin before extracting the package.
 2. Commit the caller below as `.github/workflows/pasco.yml`. Keep the
@@ -122,21 +122,20 @@ permissions:
   contents: read
 jobs:
   pasco:
-    uses: postrv/pasco/.github/workflows/review.yml@1b54f38d32787ebd7214fc1de60b32aeebbb8315 # v0.2.0
+    uses: postrv/pasco/.github/workflows/review.yml@152983074905d682e7d55d477bdfe31cb4639ec5 # workflow for v0.2.1
 ```
 
-The v0.2.0 workflow above always reads `.pasco.json`. The next revision
-also shows failure reasons and synthetic counterexamples in the GitHub
-step summary. After pinning a revision with the optional `manifest` input,
-add the following alongside `uses` to override the default. Keep the path
-fixed in the owner-reviewed caller.
+The workflow above downloads the v0.2.1 package and reads `.pasco.json`
+by default. Failure reasons and synthetic counterexamples appear in the
+GitHub step summary. To use a different file, add the following alongside
+`uses`. Keep the path fixed in the owner-reviewed caller.
 
 ```yaml
     with:
       manifest: approved/release.json
 ```
 
-The [workflow](https://github.com/postrv/pasco/blob/v0.2.0/.github/workflows/review.yml)
+The [workflow](https://github.com/postrv/pasco/blob/152983074905d682e7d55d477bdfe31cb4639ec5/.github/workflows/review.yml)
 fetches the proposed GitHub merge and both parents into a bare repository.
 Only the fetch step receives the read token. A stale or missing merge
 blocks review. The checker reads Git objects directly and copies approved

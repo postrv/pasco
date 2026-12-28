@@ -3,7 +3,8 @@
 Read the [MIT + NO CLAUDE license](../LICENSE) before using or redistributing
 Pasco. Each [release](https://github.com/postrv/pasco/releases/tag/v0.2.1)
 archive includes the license, a standalone CLI, a Python evaluation example
-with its law, and [review tooling](review.md).
+with its law, the [single-file pytest helper](pytest.md) and
+[review tooling](review.md).
 
 | Pilot platform | Archive |
 | --- | --- |

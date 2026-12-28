@@ -19,9 +19,11 @@ TARGETS = {
 FILES = (
     "LICENSE",
     "docs/install.md",
+    "docs/pytest.md",
     "docs/review.md",
     "examples/evaluation.law.pasco",
     "examples/test_evaluation.py",
+    "tools/pasco_pytest.py",
     "tools/pasco_review.py",
 )
 
@@ -37,7 +39,7 @@ def pack(root, target, version):
     if target != TARGETS.get((platform.system(), platform.machine())):
         raise ValueError(f"unsupported native target {target}")
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
-        raise ValueError("expected a numeric release version like 0.2.0")
+        raise ValueError("expected a numeric major.minor.patch version")
 
     stem = f"pasco-{version}-{target}"
     binary = checked_file(root, f"target/{target}/release/pasco")

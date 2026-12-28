@@ -1,5 +1,9 @@
 # Catch a Python release gate regression
 
+This worked example includes an independent Python oracle. To test a
+different application directly against the CLI's answers, start with
+the [reusable pytest helper](pytest.md).
+
 An evaluation has 100 scores. The owner requires at least 95 scores of
 80 or higher and a minimum of 40. The [law](../examples/evaluation.law.pasco)
 exposes only the combined pass bit. The [Python function](../examples/test_evaluation.py)
