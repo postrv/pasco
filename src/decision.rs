@@ -380,6 +380,7 @@ pub fn compare(base: &str, candidate: &str) -> Report {
             {
                 r.witness = e.witness;
                 r.second_witness = e.second_witness;
+                r.witness_suffix = e.witness_suffix;
                 r.slot = e.slot;
                 r.verify_used = e.verify_used;
             }

@@ -45,6 +45,8 @@ pub struct Report {
     pub witness: Option<Vec<u64>>,
     /// For disclosure checks, the other side of an indistinguishable pair.
     pub second_witness: Option<Vec<u64>>,
+    /// Literal suffix for human-readable readings. JSON keeps raw integers.
+    pub witness_suffix: String,
     /// Zero-based index in the complete ordered output tuple.
     pub slot: Option<usize>,
     pub candidate_span: Option<Span>,
@@ -65,6 +67,7 @@ impl Report {
             verify_limit: None,
             witness: None,
             second_witness: None,
+            witness_suffix: String::new(),
             slot: None,
             candidate_span: None,
             original: None,
@@ -142,8 +145,15 @@ impl Report {
         ] {
             if let Some(values) = values {
                 let _ = write!(out, "\n  {title}");
-                for reading in values {
-                    let _ = write!(out, " {reading}");
+                // Preserve order, even when separate runs have the same value.
+                for (i, run) in values.chunk_by(|a, b| a == b).enumerate() {
+                    if let Some(reading) = run.first() {
+                        out.push_str(if i == 0 { " " } else { ", " });
+                        if run.len() > 1 {
+                            let _ = write!(out, "{}× ", run.len());
+                        }
+                        let _ = write!(out, "{reading}{}", self.witness_suffix);
+                    }
                 }
             }
         }

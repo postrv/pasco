@@ -49,8 +49,9 @@ Start from [farm.pasco](../examples/farm.pasco) and change the candidate.
 2. In a fresh baseline, replace the owner's band with `SpreadFlag(gap, 10)`.
    In the candidate use `WithinRange(gap, 10)` instead. The information
    classes match but the polarity differs. Exit 2 identifies zero-based
-   slot 3 with a batch of sixteen zeros. Replay the reported batch against
-   each service using `pasco run FILE.pasco --batch` followed by the values.
+   slot 3 with a batch of sixteen zeros. To replay the batch against each
+   service, pass the expanded values from the JSON `witness` array to
+   `pasco run FILE.pasco --batch`.
 3. Increase the original verifier cap from 2,000 to 2,001 without editing
    any outputs. Exit 3 identifies the policy change.
 
@@ -81,6 +82,15 @@ values. Only a disagreement is expanded to a full synthetic batch.
 An unsuccessful search cannot establish equivalence. For instance, a
 minimum and rank zero can agree on every input while naming different
 observations. The graph review returns unknown for this pair.
+
+## Reading counterexamples
+
+The human report groups adjacent equal readings in input order. For
+example, the latency gate with a proposed cutoff of five produces
+`counterexample batch 95× 200ms, 5× 201ms`. The first 95 readings are
+200 milliseconds and the final five are 201 milliseconds. A disclosure
+failure also shows the second batch. Both arrays in `--json` retain every
+reading as an integer, including repeated values.
 
 ## Machine output
 

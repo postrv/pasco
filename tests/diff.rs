@@ -298,3 +298,49 @@ fn cli_exit_codes_and_json_are_stable_and_read_only() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn human_witnesses_group_only_adjacent_runs_and_preserve_json() {
+    let mut report = Report::new(2, "mismatch");
+    report.witness = Some(vec![7, 7, 3, 7, 7, 7]);
+    report.second_witness = Some(vec![u64::MAX]);
+    let json = report.json();
+    assert!(json.contains(r#""witness":[7,7,3,7,7,7],"second_witness":[18446744073709551615]"#));
+    assert_eq!(
+        report.human(),
+        "Disproved — mismatch\n  counterexample batch 2× 7, 3, 3× 7\n  second batch 18446744073709551615"
+    );
+    report.witness_suffix = "us".into();
+    assert_eq!(
+        report.human(),
+        "Disproved — mismatch\n  counterexample batch 2× 7us, 3us, 3× 7us\n  second batch 18446744073709551615us"
+    );
+    assert_eq!(report.json(), json);
+}
+
+#[test]
+fn decision_counterexamples_keep_the_law_units_in_both_batches() {
+    let latency = include_str!("../examples/latency.law.pasco");
+    let report = pasco::decision::review(
+        latency,
+        "implement breach = CountAtLeast(batch, 201ms) >= 5",
+    );
+    assert_eq!(report.code, 2);
+    let human = report.human();
+    assert!(human.contains("counterexample batch 95× 200ms, 5× 201ms\n  second batch 100× 200ms"));
+    assert!(!report.json().contains("200ms"));
+    let evaluation = include_str!("../examples/evaluation.law.pasco");
+    let exposed = evaluation
+        .replace("emit release <- pass", "emit release <- enough, floor")
+        .replace("quota 1", "quota 2");
+    let changed = compare(evaluation, &exposed);
+    assert_eq!(changed.code, 3);
+    for label in ["counterexample batch", "second batch"] {
+        assert!(
+            changed
+                .human()
+                .lines()
+                .any(|line| line.contains(label) && line.ends_with("Score"))
+        );
+    }
+}

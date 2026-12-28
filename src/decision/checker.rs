@@ -359,6 +359,7 @@ fn verify(
     report.after = Some(candidate.cost());
     report.improves = Some(base.objective.accepts(base.cost(), candidate.cost()));
     report.verify_limit = Some(base.verify);
+    report.witness_suffix = parser::unit_suffix(base.unit()).to_owned();
     let problem = Problem {
         scalar: base.scalar,
         width: base.width,
