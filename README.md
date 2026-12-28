@@ -60,6 +60,7 @@ breach. The proposed change would raise a false alarm.
 | Check normalized evidence independently, including larger gates | [Lean proofs and their scope](docs/lean.md) |
 | Replay a canary and check whether a strategy can inherit a failure | [Temporal contracts](docs/monitors.md) |
 | Compare admitted strategies against an incumbent and a frozen holdout | [Strategy trials](docs/agency.md) |
+| Give a controller permission to roll back once and recover a lost receipt | [Durable delivery](docs/delivery.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
 ## Would a rollout advance too early?
@@ -86,6 +87,24 @@ Neither controller advances either unsafe build.
 compare the scores, and replay both controllers through the same verified
 sensor. The owner sets the constraints before search. Only one finalist
 gets a holdout comparison. The result is a recommendation for review.
+
+## What if the rollback succeeded but the receipt was lost?
+
+```sh
+cargo build --locked --offline --bin pasco
+python3 -I tools/delivery_demo.py
+```
+
+The owner allows rollback and pause. Slow sees a failure, then Fast
+inherits it and sees another. Pasco records a rollback and changes a
+local canary register from 5% to 0%. The worker exits before acknowledging
+the change. A fresh process recovers the receipt and finishes without
+changing the register again.
+
+The [demo](docs/delivery.md#run-the-demo) also shows what happens when
+the same controller wants to advance after three healthy windows.
+The owner withheld that permission, so the candidate stays at 5%.
+All three runs use synthetic Argo data and leave live traffic alone.
 
 ## A farm graph in 21 lines
 
@@ -277,8 +296,9 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
   outside the model.
 - **Releases.** The trusted host controls input selection, clocks, sink
   identities, epochs and actual delivery. The file ledger supports at-most-once
-  claims on a trusted local filesystem. Delivery retries require separate
-  deduplication. CLI previews are owner diagnostics.
+  claims on a trusted local filesystem. The [local rollout register](docs/delivery.md)
+  commits an effect and its receipt together. External receivers still
+  need their own deduplication or reconciliation protocol.
 - **History.** PLB1 and PLB2 detect inconsistent records. A valid old
   archive can still replay. Preserve an independent trusted head and
   protect the release ledger against rollback.

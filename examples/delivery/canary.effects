@@ -1,0 +1,12 @@
+effects v1
+monitor 6f6b2ac28b783a121a94fe9f312be1f14ac154d56093483578d69571b24b19de
+deployment 7
+stage 2
+sink 11
+epoch 3
+first_start 40
+first_tick 600
+earliest 600
+latest 900
+initial_bps 500
+allow rollback pause

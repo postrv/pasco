@@ -33,6 +33,9 @@ six-tick controller and observation histories against Lean.
 For [durable delivery](delivery.md), the candidate also runs
 `python3 -I tools/check_delivery.py`. It compares 810 snapshots across
 162 disk-backed schedules against the Lean receiver and sender.
+The CI workflow also runs `python3 -I tools/test_delivery_demo.py -v`
+to check the [three pilot cases](delivery.md#run-the-demo) through the CLI
+and reject drift in the approved grant or controllers.
 
 With [strategy trials](agency.md) each checker keeps its own Slow
 incumbent, owner pin, training suite and holdout. It reads the proposed

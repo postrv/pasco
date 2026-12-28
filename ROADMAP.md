@@ -11,10 +11,10 @@ A research proposal, with a checked model and a reproducible baseline. The [case
 | 16 · Assurance | Independently check the physical plan and its resource charge. |
 | 17 · Time | Carry obligations across upgrades and prove progress against deadlines. |
 | 18 · Agency | Admit strategies under explicit owner constraints and measure improvements. |
-| 19 · Consequences | Bind actions to single-use authority and durable delivery. |
+| 19 · Consequences | [Bind actions to single-use authority and durable delivery](docs/delivery.md). |
 | 20 · Signalbook | Compose verified theories of decisions, time and effects. |
 
-The [temporal theory](docs/temporal.md) extends the canary proof with public ticks, deadlines, restart rules and disclosure across upgrades. Keep rollout control in shadow mode until the host and delivery obligations are separately established.
+Milestone 19 connects the [temporal theory](docs/temporal.md) to a durable local rollout register. A [Lean pilot](proofs/DeliveryPilot.lean) and [working demo](docs/delivery.md#run-the-demo) cover a lost rollback receipt, a pause on missing data and a withheld advance. Live rollout control remains in shadow mode until the actual provider meets the delivery obligations.
 
 ## What someone would install it for
 

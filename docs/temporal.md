@@ -211,3 +211,8 @@ commit boundaries. The host must protect one authoritative store per
 scope against replacement and rollback, supply the approved grant and
 clock, and map each destination to its real identity. Arbitrary network
 effects outside the receiver's transaction are outside the theorem.
+
+[DeliveryPilot.lean](../proofs/DeliveryPilot.lean) checks the three
+signal histories in the [local demo](delivery.md#run-the-demo) against
+the admitted Slow and Fast tables. The demo starts from synthetic Argo
+measurements and runs the Rust sensor to obtain those signals.

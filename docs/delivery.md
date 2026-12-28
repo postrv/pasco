@@ -13,6 +13,70 @@ the [proofs](temporal.md#single-use-authority-and-durable-delivery).
 Pasco makes no cluster or network request. Treat every result as
 confidential at the same level as the released decision.
 
+## Run the demo
+
+From the repository root on a local Unix filesystem with Rust and
+Python 3.10 or later, run
+
+```sh
+cargo build --locked --offline --bin pasco
+python3 -I tools/delivery_demo.py
+```
+
+The [demo](../tools/delivery_demo.py) runs the CLI in a fresh process
+for each step. It checks the pinned [canary approval](../examples/delivery/canary.effects),
+plan, monitor and both controllers before provisioning a private
+temporary directory. It uses three independent simulations from the
+[synthetic Argo fixtures](argo.md). Each begins with a 5% candidate share.
+
+| Input | Monitor decision | Result after reopening |
+| --- | --- | --- |
+| Slow sees failure, Fast sees failure | Rollback at tick 660 | 0% candidate. The retry recovers the lost receipt. |
+| Fast sees healthy, then a provider error | Pause at 660 | 5% candidate, frozen. |
+| Fast sees three healthy windows | Advance at 720 | 5% candidate, unchanged. Advance is outside the grant. |
+
+The rollback worker stops after the receiver sync and discards its reply.
+The demo checks that only the receiver file changed. After a restart,
+the sender still owes an acknowledgement. The next attempt returns
+`replayed` and changes only the sender file. Another attempt exits 3.
+The demo checks both files byte for byte, then removes its temporary
+data. Add `--json` for the signals, decisions, intent keys and outcomes.
+The [Lean pilot](../proofs/DeliveryPilot.lean) starts at the released
+signals and checks the same three histories.
+
+### Inspect the rollback one command at a time
+
+Use a fresh shell for this experiment. These pins cover the reviewed
+fixture bytes. Each line invoking `canary_delivery` starts a new worker.
+
+```sh
+set -eu
+work=$(mktemp -d)
+pasco=target/debug/pasco
+law=examples/canary.law.pasco
+"$pasco" plan --law "$law" --impl examples/canary.impl.pasco --out "$work/sensor.pdp"
+canary_delivery() {
+  operation=$1
+  shift
+  "$pasco" delivery "$operation" --law "$law" --plan "$work/sensor.pdp" \
+    --expect-plan 811deb0df5f50684138b8353170c0e69c2ee79219f780ec460384ae9adfa7a3a \
+    --effects examples/delivery/canary.effects \
+    --expect-effects f28f027ca82767102ccbc31cb288fef79d411384429f438d84d58c70a278b706 \
+    --root "$work" "$@" --json
+}
+canary_delivery init
+echo '3 40 600 200 201 201 200' | canary_delivery tick --strategy examples/slow.strategy.pasco
+echo '3 44 660 201 199 200 201' | canary_delivery tick --strategy examples/fast.strategy.pasco
+canary_delivery apply >/dev/null
+canary_delivery status
+canary_delivery deliver
+canary_delivery status
+```
+
+The two status calls should report `applied` then `done`, with the same
+intent key and zero candidate basis points. This manual example leaves
+the files in `$work` for inspection.
+
 ## Owner approval
 
 Use one trusted, existing private directory on a local filesystem. Name
