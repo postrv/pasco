@@ -138,3 +138,39 @@ Run `sh proofs/check.sh` from the repository root with the
 theorems and their allowed axiom sets. Regression examples include an
 illegal reset, holding past the deadline, an action after termination
 and a missing trace entry.
+
+## From a permitted strategy to a measured improvement
+
+[Search.lean](../proofs/Search.lean) models an untrusted proposer supplying
+one complete table at a time. On rejection the owner discloses the allowed
+actions at one disputed cell. A cell is a node, a signal and a deadline
+flag. [Agency.exact_mask](../proofs/Agency.lean) proves this representation
+preserves the owner relation for every remaining budget. Given coverage
+of the reachable cells, `repaired_safe` applies even if the proposer
+ignores every witness. If it respects all previous corrections,
+`Search.repair_bound` gives at most one request per listed cell plus one
+final request before admission or voluntary stop. The bound assumes
+enough resources to complete the checks.
+
+The owner evaluates **admitted** challengers and an admitted incumbent on
+identical labeled signal prefixes. `replay_run` connects measured outcomes
+to the monitor trace. `population` shows early exits never drop a case from
+the denominators. A safe advance costs the number of ticks through that
+action. Every other safe result costs the full horizon plus one.
+`advance_beats_miss` proves any advance on a bounded prefix costs less.
+Unlabeled outcomes contribute to open and pause counts only.
+
+`review_sound` proves a recommended controller was submitted, minimized
+the owner's chosen cost among eligible training proposals and strictly
+improved by the required margin on both suites, subject to the same
+coverage floors, absolute ceilings and non-regression rules. It also
+preserves the owner relation at every reachable handoff. Equal training
+cost retains the first eligible entry. `no_reranking` proves a changed
+holdout can withhold a recommendation but cannot select another finalist
+from the same training run.
+
+These are finite replay claims. Label accuracy, dataset separation,
+the parser, correspondence to native execution, isolation and whether
+tomorrow's workloads resemble today's remain outside the proof. Repeated
+experiments against a known holdout can overfit it. No recommendation
+authorizes a rollout.
