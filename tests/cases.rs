@@ -172,3 +172,21 @@ fn cli_rejects_invalid_requests_before_writing_and_announces_truncation() {
     assert_eq!(text.lines().count(), 1);
     assert!(text.contains("\"truncated\":true"));
 }
+
+#[test]
+fn minimum_cases_expose_an_order_dependent_first_reading() {
+    let d = Decision::compile(
+        "service MinTest { input batch: Batch<u16,3>
+        law enough = Min(batch) >= 4
+        grant { fuel <= 3 cost oblivious domain out { observe enough; quota 1 } }
+        emit out <- enough evolve { preserves exact_output improves work verify <= 2000 } }",
+    )
+    .unwrap();
+    let suite = d.cases(None, MAX_CASES, None).unwrap();
+    assert!(
+        suite
+            .cases
+            .iter()
+            .any(|c| c.input == [4, 4, 3] && c.expected == [false])
+    );
+}

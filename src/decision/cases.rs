@@ -177,9 +177,11 @@ fn generate(n: usize, max: u64, atoms: &[Atom], mut push: impl FnMut(Vec<u64>, S
             if !push(xs.clone(), format!("{count} at or above {t}, cutoff {k}")) {
                 return;
             }
-            if count == k && count < n {
+            // For Min, the cutoff itself is an all-equal window. Reverse
+            // the last failing window instead to move its one low reading.
+            if n > 1 && count == k.min(n - 1) {
                 xs.reverse();
-                if !push(xs, format!("reversed order at cutoff {k} for {t}")) {
+                if !push(xs, format!("reversed order near cutoff {k} for {t}")) {
                     return;
                 }
             }
