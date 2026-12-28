@@ -10,8 +10,9 @@ owner's monitor remembers the first one across the change.
 [Canary.lean](../proofs/Canary.lean) proves this obligation for one
 threshold family. [Temporal.lean](../proofs/Temporal.lean) extends the
 model with a deadline, restart rules and a proof about information
-disclosed by the full action history. These are Lean models. The Pasco
-runtime still implements exact-output decisions.
+disclosed by the full action history. [Monitor.lean](../proofs/Monitor.lean)
+generalizes that argument to finite owner policies. [Recovery.lean](../proofs/Recovery.lean)
+separates committing an action from acknowledging it.
 
 ## One stage on a public clock
 
@@ -51,6 +52,50 @@ cover arbitrary finite histories.
   approved replacement can safely take over from this state. The rule
   excludes completed stages.
 
+## Admission under arbitrary swaps
+
+The owner specifies the signals, permitted actions and a deterministic
+successor node for each hold. A configuration pairs the node with the
+number of holds left. A controller is a total function of that pair and
+the next signal. It has no separate mutable memory.
+
+`Monitor.check` checks a finite list of configurations. The initial
+configuration must be present. For each row and each of the three signals
+the proposed action must be allowed. **Every hold the owner allows**
+must lead to another row, even if this controller would advance instead.
+An earlier controller could have chosen that hold.
+
+`Admitted.covers` proves the list covers every reachable open configuration.
+`monitor_hot_swap_sound` permits a different checked controller on every
+tick. `replace_controller` covers an arbitrary accepted prefix of holds.
+`bounded_progress` establishes the terminal deadline even for policies
+outside the canary family. `canary_accepts` recovers the original monitor.
+
+## Restart after a terminal decision
+
+A stage moves from running to pending in the same durable commit as the
+terminal decision. The intent binds deployment, stage, sink, epoch,
+policy, clock, tick and action. Controller and implementation revisions
+do not enter its identity. A restart offers that same intent until an
+acknowledgement matches its key. The acknowledged state remains silent.
+
+* `Recovery.execute_swaps` realizes a checked schedule with arbitrary
+  retries and an eventual acknowledgement. `crash_recovery_preserves_accepts`
+  and `canary_recovery` establish logical trace safety.
+* `pending_is_irrevocable` rules out a second decision, including after
+  an ambiguous response. `acknowledged_is_silent` rules out later offers.
+  `at_most_once_terminal_effect` assumes a receiver that commits effects
+  and remembers keys atomically. A sender alone cannot guarantee this.
+* `interrupted_write` assumes one intact copy and a write that decodes
+  as old, invalid or new. Before sync either complete state may survive.
+  `synced_pending_survives` proves that once a new pending copy is durable,
+  an interrupted mirror write preserves its exact intent.
+
+These are claims about transitions and decoded records. They assume
+faithful encoding, protected storage, a functioning clock, and the stated
+write and sync model. They provide no guarantee of eventual delivery,
+physical execution, or resistance to replacing both copies with old data.
+
 ## A permitted choice can disclose a secret
 
 Imagine the same three healthy measurements in two runs. Just before
@@ -80,9 +125,10 @@ approved width and uses the modeled physical execution as its reading.
 
 These claims treat sample availability as public. A real host must
 enforce or explicitly authorize that assumption. The model covers
-logical ticks and one observer. It leaves clock reliability, wall-clock
-timing, selector resource costs, durable state recovery and external
-delivery to future host work.
+logical ticks and one observer. `Monitor.adaptive_noninterference` extends
+this to the general controller family, using prior released bits and
+public absence. The host remains responsible for clock reliability,
+wall-clock timing, selector isolation and the physical delivery protocol.
 
 ## Reproduce
 
