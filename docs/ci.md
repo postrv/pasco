@@ -37,6 +37,12 @@ The CI workflow also runs `python3 -I tools/test_delivery_demo.py -v`
 to check the [three pilot cases](delivery.md#run-the-demo) through the CLI
 and reject drift in the approved grant or controllers.
 
+For [Signalbook composition](composition.md), the candidate runs
+`python3 -I tools/check_signalbook.py`. It compares the Rust compiler
+and stage with Lean on 48,188 schedules across eight policies. These
+include both bit polarities, controller changes, one-tick deadlines
+and selected histories at the 64-node and 256-tick limits.
+
 With [strategy trials](agency.md) each checker keeps its own Slow
 incumbent, owner pin, training suite and holdout. It reads the proposed
 Four and Fast tables as regular blobs. Both must qualify on training.

@@ -25,8 +25,18 @@ fn load(args: &[String]) -> Result<(TemporalMonitor, Controller), AdmissionError
             "expected --law LAW --strategy FILE".into(),
         ));
     }
+    let limits = limits(mut_options)?;
+    let source = read_source(law).map_err(AdmissionError::Invalid)?;
+    let m = TemporalMonitor::compile(&source).map_err(AdmissionError::Invalid)?;
+    let controller = m.admit(
+        &read_source(strategy).map_err(AdmissionError::Invalid)?,
+        limits,
+    )?;
+    Ok((m, controller))
+}
+
+pub(super) fn limits(mut options: &[String]) -> Result<Limits, AdmissionError> {
     let mut limits = Limits::default();
-    let mut options = mut_options;
     let mut seen = Vec::new();
     while let [flag, value, rest @ ..] = options {
         if seen.contains(&flag) {
@@ -48,13 +58,7 @@ fn load(args: &[String]) -> Result<(TemporalMonitor, Controller), AdmissionError
     if !options.is_empty() {
         return Err(AdmissionError::Invalid("expected a limit value".into()));
     }
-    let source = read_source(law).map_err(AdmissionError::Invalid)?;
-    let m = TemporalMonitor::compile(&source).map_err(AdmissionError::Invalid)?;
-    let controller = m.admit(
-        &read_source(strategy).map_err(AdmissionError::Invalid)?,
-        limits,
-    )?;
-    Ok((m, controller))
+    Ok(limits)
 }
 
 pub(super) fn witness_json(w: &pasco::decision::temporal::Violation) -> String {

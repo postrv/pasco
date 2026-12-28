@@ -1,6 +1,7 @@
 //! Bounded, total tables. An owner row describes authority and one
 //! successor on hold. A proposal can only supply actions for that row.
 use super::{Action, BTreeMap, Choice, Node, Parser, Res, Rule, Signal, Spec, diagnostic};
+use crate::decision::temporal::signalbook::Composition;
 
 const MAX_STATES: usize = 64;
 
@@ -119,8 +120,8 @@ impl Parser<'_> {
         Ok(states)
     }
 
-    pub(super) fn monitor_spec(&mut self) -> Res<Spec> {
-        self.expect("monitor")?;
+    fn header(&mut self, kind: &str) -> Res<(String, String, String, bool)> {
+        self.expect(kind)?;
         let name = self.name()?;
         self.expect("{")?;
         self.expect("sensor")?;
@@ -132,6 +133,66 @@ impl Parser<'_> {
             self.expect("false")?;
         }
         self.eat(";");
+        Ok((name, recipient, output, failed_when))
+    }
+
+    pub(super) fn composition(&mut self) -> Res<Spec> {
+        let (name, recipient, output, failed_when) = self.header("compose")?;
+        self.expect("streak")?;
+        self.expect("healthy")?;
+        let minimum = self.bounded(MAX_STATES)? as u8;
+        self.expect("to")?;
+        let maximum = self.bounded(MAX_STATES)? as u8;
+        self.expect("failed")?;
+        let failures = self.bounded(MAX_STATES)? as u8;
+        self.eat(";");
+        self.expect("deadline")?;
+        let ticks = self.bounded(256)?;
+        let holds = ticks
+            .checked_sub(1)
+            .ok_or_else(|| self.err("deadline requires at least one tick"))?
+            as u8;
+        self.expect("ticks")?;
+        self.eat(";");
+        self.expect("work")?;
+        self.expect("<=")?;
+        let work = self.literal(false)?;
+        self.eat(";");
+        self.expect("effects")?;
+        if self.name()? != recipient {
+            return Err(self.err("effects require the same recipient as the sensor"));
+        }
+        self.expect("{")?;
+        let mut actions = Vec::with_capacity(3);
+        loop {
+            if actions.len() == 3 {
+                return Err(self.err("expected at most three terminal actions"));
+            }
+            actions.push(self.action()?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("}")?;
+        self.eat(";");
+        self.expect("}")?;
+        let recipe = Composition::new(minimum, maximum, failures, work, &actions)
+            .map_err(|message| self.err(message))?;
+        let (initial, nodes) = recipe.nodes().map_err(|msg| self.err(msg))?;
+        Ok(Spec {
+            name,
+            recipient,
+            output,
+            failed_when,
+            holds,
+            initial,
+            nodes,
+            composition: Some(recipe),
+        })
+    }
+
+    pub(super) fn monitor_spec(&mut self) -> Res<Spec> {
+        let (name, recipient, output, failed_when) = self.header("monitor")?;
         self.expect("holds")?;
         let holds = self.bounded(u8::MAX as usize)? as u8;
         self.eat(";");
@@ -176,6 +237,7 @@ impl Parser<'_> {
             holds,
             initial,
             nodes,
+            composition: None,
         })
     }
 
@@ -183,6 +245,17 @@ impl Parser<'_> {
         self.expect("strategy")?;
         self.name()?;
         self.expect("{")?;
+        if self.eat("advance") {
+            self.expect("after")?;
+            let threshold = self.bounded(MAX_STATES)? as u8;
+            self.eat(";");
+            self.expect("}")?;
+            let recipe = spec
+                .composition
+                .as_ref()
+                .ok_or_else(|| self.err("advance after requires a composed streak policy"))?;
+            return recipe.choices(threshold).map_err(|msg| self.err(msg));
+        }
         let mut states = self.states(Self::choice)?;
         self.expect("}")?;
         let mut choices = Vec::with_capacity(spec.nodes.len());
@@ -380,5 +453,136 @@ mod tests {
                 .unwrap_err()
                 .contains("96 bytes")
         );
+    }
+}
+
+#[cfg(test)]
+mod composition_tests {
+    use super::super::{Decision, Parser};
+    use crate::decision::temporal::{Action, Limits, TemporalMonitor};
+
+    const LAW: &str = include_str!("../../../examples/canary.law.pasco");
+    const RECIPE: &str = "compose Trial {
+        sensor release breach failed_when true;
+        streak healthy 3 to 5 failed 2;
+        deadline 6 ticks;
+        work <= 24;
+        effects release { rollback, pause };
+    }";
+
+    fn source(recipe: &str) -> String {
+        format!("{}{}", LAW.split_once("monitor Canary").unwrap().0, recipe)
+    }
+
+    #[test]
+    fn composition_requires_exact_sensor_and_bounded_obligations() {
+        let good = source(RECIPE);
+        for (from, to) in [
+            ("release breach", "owner breach"),
+            ("release breach", "release unknown"),
+            ("failed_when true", "failed_when 0"),
+            ("3 to 5", "0 to 5"),
+            ("3 to 5", "6 to 5"),
+            ("failed 2", "failed 0"),
+            ("3 to 5", "3 to 64"),
+            ("failed 2", "failed 63"),
+            ("deadline 6", "deadline 0"),
+            ("deadline 6", "deadline 257"),
+            ("budget 6", "budget 5"),
+            ("24;", "18446744073709551616;"),
+            ("24;", "24ms;"),
+            ("effects release", "effects public"),
+            ("rollback, pause", ""),
+            ("rollback, pause", "rollback,"),
+            ("rollback, pause", "hold"),
+            ("rollback, pause", "advance, advance"),
+            ("rollback, pause", "advance, pause, rollback, advance"),
+            ("work <= 24;", "work <= 24; work <= 30;"),
+        ] {
+            let bad = good.replacen(from, to, 1);
+            assert_ne!(bad, good);
+            assert!(Decision::compile_sensor(&bad).is_err(), "accepted {bad}");
+        }
+        assert!(Decision::compile(&good).is_err());
+        assert!(TemporalMonitor::compile(&format!("{good}{RECIPE}")).is_err());
+        for token in Parser::new(RECIPE).unwrap().tokens {
+            assert!(TemporalMonitor::compile(&source(&RECIPE[..token.start])).is_err());
+        }
+    }
+
+    #[test]
+    fn pins_bind_policy_but_ignore_comments_and_effect_order() {
+        let monitor = |s: &str| TemporalMonitor::compile(&source(s)).unwrap();
+        let m = monitor(RECIPE);
+        let id = m.monitor_id();
+        let other = monitor(&RECIPE.replace("rollback, pause", "pause, // order\nrollback"));
+        assert_eq!(other.monitor_id(), id);
+        let old = TemporalMonitor::compile(LAW).unwrap();
+        assert_eq!(old.sensor().contract_id(), m.sensor().contract_id());
+        assert_ne!(old.monitor_id(), id);
+        assert_eq!(
+            m.composition().unwrap().effects().collect::<Vec<_>>(),
+            [Action::Rollback, Action::Pause]
+        );
+        for (before, after) in [
+            ("3 to 5", "4 to 5"),
+            ("3 to 5", "3 to 4"),
+            ("failed 2", "failed 3"),
+            ("true", "false"),
+            ("6 ticks", "5 ticks"),
+            ("24", "25"),
+            ("rollback, pause", "pause"),
+        ] {
+            assert_ne!(monitor(&RECIPE.replace(before, after)).monitor_id(), id);
+        }
+        let shorthand = "strategy S { advance after 3; }";
+        assert!(old.admit(shorthand, Limits::default()).is_err());
+        assert!(m.admit(shorthand, Limits::default()).is_ok());
+        for token in Parser::new(shorthand).unwrap().tokens {
+            assert!(
+                m.admit(&shorthand[..token.start], Limits::default())
+                    .is_err()
+            );
+        }
+        assert!(
+            m.admit(
+                "strategy S { advance after 3; deadline 7 }",
+                Limits::default()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn generated_node_indices_preserve_the_strategy_protocol() {
+        let recipe = RECIPE.replace("3 to 5 failed 2", "3 to 14 failed 12");
+        let (_, spec) = super::super::sensor(&source(&recipe)).unwrap();
+        let spec = spec.unwrap();
+        assert!(
+            spec.nodes
+                .windows(2)
+                .all(|pair| pair[0].name < pair[1].name)
+        );
+        assert_eq!(spec.nodes[0].name, "failed1");
+        assert_eq!(spec.nodes[1].name, "failed10");
+        assert_eq!(spec.nodes[usize::from(spec.initial)].name, "fresh");
+    }
+
+    #[test]
+    fn shorthand_is_an_ordinary_admitted_table_even_with_one_node() {
+        let single = RECIPE
+            .replace("3 to 5 failed 2", "1 to 1 failed 1")
+            .replace("6 ticks", "1 ticks");
+        let m = TemporalMonitor::compile(&source(&single)).unwrap();
+        let admit = |source| m.admit(source, Limits::default()).unwrap();
+        let shorthand = admit("strategy Now { advance after 1 }");
+        let table = admit(
+            "strategy Direct { state fresh {
+            healthy advance failed rollback inconclusive pause
+        } }",
+        );
+        assert_eq!(shorthand.id(), table.id());
+        assert_eq!(shorthand.usage().states, 1);
+        assert_eq!(shorthand.usage().edges, 3);
     }
 }

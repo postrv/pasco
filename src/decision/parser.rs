@@ -476,10 +476,10 @@ pub(super) fn law(source: &str) -> Res<Decision> {
 pub(super) fn sensor(source: &str) -> Res<(Decision, Option<Spec>)> {
     let mut p = Parser::new(source)?;
     let decision = service(&mut p)?;
-    let spec = if p.peek() == "monitor" {
-        Some(p.monitor_spec()?)
-    } else {
-        None
+    let spec = match p.peek() {
+        "monitor" => Some(p.monitor_spec()?),
+        "compose" => Some(p.composition()?),
+        _ => None,
     };
     p.finish()?;
     Ok((decision, spec))

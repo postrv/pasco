@@ -20,6 +20,8 @@ use std::{fmt, fs, io, path::Path};
 pub enum DeliveryError {
     /// Invalid or mismatched owner approval.
     Grant,
+    /// The separate host approval would widen the composition's authority.
+    Effects,
     /// Missing, conflicting or inconsistent durable records.
     Conflict,
     /// A committed terminal decision outside the authority envelope.
@@ -43,6 +45,7 @@ impl fmt::Display for DeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Grant => "expected the approved effect grant for this stage and schedule",
+            Self::Effects => "effect grant exceeds the composition's permitted actions",
             Self::Conflict => "rollout register and outbox do not agree",
             Self::Withheld => "terminal decision outside the approved effects or ticks",
             Self::NotPending => "expected a pending terminal decision",
@@ -65,6 +68,20 @@ pub struct Grant {
 }
 
 impl Grant {
+    /// Independently authorized terminal actions in canonical order.
+    pub fn actions(&self) -> impl Iterator<Item = Action> {
+        Action::ALL.into_iter().filter(|a| a.bit() & self.mask != 0)
+    }
+
+    /// Inclusive range of original decision ticks.
+    pub fn decision_ticks(&self) -> std::ops::RangeInclusive<u64> {
+        self.earliest..=self.latest
+    }
+
+    pub fn initial_bps(&self) -> u16 {
+        self.initial_bps
+    }
+
     /// Use the independently reviewed [Stage::scope_id]. Only scheduled
     /// terminal decisions in the closed tick interval may take effect.
     pub fn new(
@@ -174,6 +191,9 @@ impl Grant {
     }
 
     fn check(&self, stage: &Stage<'_>) -> Result<(), DeliveryError> {
+        if !stage.covers_effects(self.mask) {
+            return Err(DeliveryError::Effects);
+        }
         if stage.scope_id() != self.stage_scope
             || !stage.scheduled(self.earliest)
             || !stage.scheduled(self.latest)

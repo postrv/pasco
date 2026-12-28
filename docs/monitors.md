@@ -7,6 +7,10 @@ of a latency threshold, to a stage with at most five holds. Any two
 consecutive failures require rollback, including across a controller
 change. The host stores the history. Only the host chooses when to swap.
 
+For a consecutive-window policy, [Signalbook composition](composition.md)
+can generate the states and check the clock, price and receiver grant.
+An explicit monitor remains available for other finite policies.
+
 ## Try a change
 
 Run from the repository root. Everything here is offline.

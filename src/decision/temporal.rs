@@ -6,6 +6,7 @@ pub mod delivery;
 pub mod evidence;
 mod journal;
 pub mod repair;
+pub mod signalbook;
 mod stage;
 pub mod trial;
 
@@ -101,6 +102,7 @@ pub(super) struct Spec {
     pub holds: u8,
     pub initial: u8,
     pub nodes: Vec<Node>,
+    pub composition: Option<signalbook::Composition>,
 }
 
 /// Compiled, immutable owner contract. The monitor ID also commits to the
@@ -129,10 +131,15 @@ pub(super) fn bind(sensor: &Decision, spec: &Spec) -> Result<Digest, String> {
     {
         return Err("monitor requires disjoint fixed-cadence windows and a budget for every tick including the deadline".into());
     }
-    // Parser assigns node IDs in name order. Counts and all strings fit
-    // one byte under the decision lexer and monitor limits.
+    // Both explicit and generated nodes use lexicographic name order.
+    // Keep the existing v1 pins for every explicit table.
     let mut hash = Hasher::new();
-    hash.update(b"Pasco temporal monitor v1\0");
+    if let Some(recipe) = &spec.composition {
+        hash.update(b"Pasco Signalbook composition v1\0");
+        recipe.bind(&mut hash);
+    } else {
+        hash.update(b"Pasco temporal monitor v1\0");
+    }
     hash.update(sensor.contract_id().as_bytes());
     for s in [&spec.name, &spec.recipient, &spec.output] {
         hash.update(&[s.len() as u8]);

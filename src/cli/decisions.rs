@@ -9,6 +9,8 @@ use std::path::Path;
 
 mod delivery;
 pub use delivery::delivery;
+mod compose;
+pub use compose::compose;
 mod compete;
 pub use compete::compete;
 mod plan_file;

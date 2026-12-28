@@ -13,6 +13,10 @@ the [proofs](temporal.md#single-use-authority-and-durable-delivery).
 Pasco makes no cluster or network request. Treat every result as
 confidential at the same level as the released decision.
 
+With a [composed law](composition.md), the grant must fit the declared
+effect ceiling and the physical plan must fit the entire stage budget.
+Both checks run again on each reopen.
+
 ## Run the demo
 
 From the repository root on a local Unix filesystem with Rust and
@@ -130,7 +134,7 @@ sample or to choose a different action. Escalate it to the owner.
 ```text
 pasco delivery OP --law LAW --plan PLAN --expect-plan HEX
                   --effects FILE --expect-effects HEX --root DIR
-                  [--strategy FILE] --json
+                  [--strategy FILE [--expect-controller HEX] [monitor limits]] --json
 ```
 
 * `init` provisions both files once. Use a private directory such as one
@@ -144,8 +148,11 @@ pasco delivery OP --law LAW --plan PLAN --expect-plan HEX
   Pasco checks absolute offsets and the clock. The host is responsible
   for supplying authentic non-overlapping windows at each scheduled tick.
   The CLI admits the strategy against the monitor. If the owner also
-  requires a [strategy trial](agency.md) winner, the host must separately
-  pin that selection before invoking the CLI.
+  requires a [strategy trial](agency.md) winner, use
+  `--expect-controller HEX` with the reviewed controller ID. Optional
+  `--max-states`, `--max-edges`, `--max-bytes` and `--max-witness` bounds
+  follow the strategy and pin. A mismatch or incomplete check stops
+  before opening a ledger or reading the sample.
 * `deliver` commits or recovers the receiver state and acknowledges the
   exact intent. Use it for normal progress. A successful duplicate
   returns `replayed`. It performs no second rollout transition.

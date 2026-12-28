@@ -128,6 +128,7 @@ pub struct TemporalLedger {
 pub struct Stage<'m> {
     monitor: &'m TemporalMonitor,
     service: PreparedService,
+    work_total: u64,
     binding: Binding,
     scope: Digest,
     cadence: u64,
@@ -188,6 +189,21 @@ impl<'m> Stage<'m> {
             .ok_or(StageError::Binding)?;
         let service = PreparedService::from_plan(monitor.sensor(), plan, pin, grant.clone())
             .map_err(StageError::Plan)?;
+        let work_total = u64::try_from(service.work())
+            .ok()
+            .and_then(|work| work.checked_mul(u64::from(monitor.ticks())))
+            .ok_or(WindowError::Overflow)?;
+        if let Some(recipe) = monitor.composition() {
+            // Reserve the full horizon at the actual admitted price. Each
+            // replacement must fit the same rate, even on the last tick.
+            if work_total > recipe.work_limit() {
+                return Err(StageError::Plan(format!(
+                    "sensor requires {work_total} work over {} ticks, composition permits {}",
+                    monitor.ticks(),
+                    recipe.work_limit()
+                )));
+            }
+        }
         let mut hash = Hasher::new();
         hash.update(b"Pasco temporal stage v1\0");
         hash.update(monitor.id.as_bytes());
@@ -207,6 +223,7 @@ impl<'m> Stage<'m> {
         let stage = Self {
             monitor,
             service,
+            work_total,
             binding,
             scope: hash.finalize(),
             cadence,
@@ -221,6 +238,22 @@ impl<'m> Stage<'m> {
     /// Independent of the physical plan and controller implementation.
     pub fn scope_id(&self) -> Digest {
         self.scope
+    }
+
+    /// Admitted physical sensor work on a present window.
+    pub fn work_per_tick(&self) -> usize {
+        self.service.work()
+    }
+
+    /// Work if the currently prepared sensor executes on every tick.
+    pub fn work_total(&self) -> u64 {
+        self.work_total
+    }
+
+    pub(super) fn covers_effects(&self, mask: u8) -> bool {
+        self.monitor
+            .composition()
+            .is_none_or(|spec| spec.covers(mask))
     }
 
     pub(super) fn binding(&self) -> &Binding {

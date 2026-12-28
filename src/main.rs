@@ -21,11 +21,14 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco diff --law LAW --impl IMPL [--json]
        pasco monitor --law LAW --strategy FILE [--max-states N] [--max-edges N]
                      [--max-bytes N] [--max-witness N] [--json]
+       pasco compose --law LAW --strategy FILE --plan FILE --expect-plan HEX
+                     --effects FILE --expect-effects HEX [monitor limits] --json
        pasco compete --law LAW --baseline FILE --trial FILE --expect-trial HEX
                      --train FILE --holdout FILE (--strategy FILE | --sandbox WASM)...
                      [--out NEW.strategy.pasco] [--json]
        pasco delivery init|tick|status|apply|deliver --law LAW --plan PLAN --expect-plan HEX
-                      --effects FILE --expect-effects HEX --root DIR [--strategy FILE] --json
+                      --effects FILE --expect-effects HEX --root DIR
+                      [--strategy FILE [--expect-controller HEX] [monitor limits]] --json
        pasco shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX
                     --expect-monitor HEX [--swap INDEX FILE]... --jsonl
        pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
@@ -213,6 +216,7 @@ fn main() -> ExitCode {
         match cmd.as_str() {
             "diff" => return cli::review(tail),
             "delivery" => return cli::decisions::delivery(tail),
+            "compose" => return cli::decisions::compose(tail),
             "compete" => return cli::decisions::compete(tail),
             "monitor" => return cli::decisions::monitor(tail),
             _ => (),

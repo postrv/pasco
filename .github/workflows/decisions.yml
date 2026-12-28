@@ -139,3 +139,4 @@ jobs:
           python3 -I tools/check_temporal.py
           python3 -I tools/check_agency.py
           python3 -I tools/check_delivery.py
+          python3 -I tools/check_signalbook.py

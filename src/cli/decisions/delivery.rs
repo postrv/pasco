@@ -2,10 +2,10 @@
 //! The only ways to finish are an actual register commit or an exact replay.
 use super::{plan_file, temporal};
 use pasco::Fuel;
+use pasco::decision::temporal::TemporalMonitor;
 use pasco::decision::temporal::delivery::{
     Decision, Delivery, DeliveryError, Disposition, Grant, Phase, Snapshot,
 };
-use pasco::decision::temporal::{Limits, TemporalMonitor};
 use pasco::decision::{Decision as Sensor, WindowId};
 use pasco::diff::quote;
 use pasco::digest::Digest;
@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "expected delivery init|tick|status|apply|deliver --law LAW --plan PLAN --expect-plan HEX --effects FILE --expect-effects HEX --root DIR [--strategy FILE] --json";
+const USAGE: &str = "expected delivery init|tick|status|apply|deliver --law LAW --plan PLAN --expect-plan HEX --effects FILE --expect-effects HEX --root DIR [--strategy FILE [--expect-controller HEX] [monitor limits]] --json";
 
 struct Failure(u8, String);
 impl From<String> for Failure {
@@ -150,7 +150,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
     }
     let strategy = match (op.as_str(), rest) {
         ("init" | "status" | "apply" | "deliver", []) => None,
-        ("tick", [s, path]) if s == "--strategy" => Some(path),
+        ("tick", [s, path, options @ ..]) if s == "--strategy" => Some((path, options)),
         _ => return Err(USAGE.into()),
     };
     let monitor = TemporalMonitor::compile(&plan_file::text(law)?)?;
@@ -159,16 +159,33 @@ fn run(args: &[String]) -> Result<String, Failure> {
     let bytes = plan_file::read(Path::new(plan)).map_err(|e| format!("cannot load plan: {e}"))?;
     let (stage, grant) =
         Grant::prepare(&monitor, &bytes, pin, &plan_file::text(approval)?, effects)?;
+    // Check the submitted snapshot before touching the ledger or reading
+    // the sample. A public host schedule can select a new pin on each tick.
+    let controller = if let Some((path, options)) = strategy {
+        let (controller_pin, bounds) = match options {
+            [flag, pin, rest @ ..] if flag == "--expect-controller" => {
+                (Some(pin.parse::<Digest>()?), rest)
+            }
+            _ => (None, options),
+        };
+        let limits = temporal::limits(bounds).map_err(|e| e.to_string())?;
+        let c = monitor
+            .admit(&plan_file::text(path)?, limits)
+            .map_err(|e| e.to_string())?;
+        if controller_pin.is_some_and(|expected| expected != c.id()) {
+            return Err("controller differs from the reviewed strategy".into());
+        }
+        Some(c)
+    } else {
+        None
+    };
     let scope = stage.scope_id();
     let mut delivery = if op == "init" {
         Delivery::create(root, stage, grant)?
     } else {
         Delivery::open(root, stage, grant)?
     };
-    let report = if let Some(path) = strategy {
-        let controller = monitor
-            .admit(&plan_file::text(path)?, Limits::default())
-            .map_err(|e| e.to_string())?;
+    let report = if let Some(controller) = controller {
         let sensor = monitor.sensor();
         let (id, values) = sample(sensor)?;
         let decision = delivery.tick(

@@ -15,6 +15,14 @@ proves ordered output agreement and bounds what each recipient can
 distinguish. [Derived theories](theories.md) pair an executable law with
 a checked alternative. Both costs follow from the operations used.
 
+## From an observation to an effect
+
+A [composition](composition.md) connects one emitted bit to a streak
+rule, a deadline and an effect ceiling for the same recipient. The
+host carries the history through controller and sensor replacements.
+The separate [effect grant](delivery.md) can narrow that ceiling.
+Use `pasco compose` to check the entire combination before provisioning.
+
 ## Farm observations
 
 Let `root = Extrema(batch)`, `lo = Min(root)`, `hi = Max(root)` and
