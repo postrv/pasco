@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 
@@ -146,6 +147,55 @@ class Review(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "FETCH_HEAD^2"), head)
         self.expect_blocked(self.review(base, merge), "sensor")
         self.expect_scopes(self.review(base, base, passed=True), *ALL)
+
+    def test_workflow_summary_and_owner_selected_manifest(self):
+        # Run the actual workflow step, including its final exit/status checks.
+        workflow = (ROOT / ".github/workflows/review.yml").read_text()
+        self.assertIn("default: .pasco.json", workflow)
+        self.assertIn("MANIFEST: ${{ inputs.manifest }}", workflow)
+        step = textwrap.dedent(workflow.rsplit("        run: |\n", 1)[1])
+        version = subprocess.check_output([PASCO, "--version"], text=True).split()[1]
+        bundle = self.root / f"pasco-{version}-x86_64-unknown-linux-gnu"
+        bundle.mkdir()
+        (bundle / "tools").symlink_to(REVIEW.parent)
+        (bundle / "bin").mkdir()
+        cli = bundle / "bin/pasco"
+        cli.symlink_to(PASCO)
+        path = "approved/release.json"
+        base = self.owner("cases", "sensor", path=path)
+        bad = self.commit({IMPL: WRONG})
+        self.git("clone", "-q", "--bare", ".", str(self.root / "snapshots.git"))
+        summary = self.root / "summary.md"
+
+        def run(candidate, success=False, manifest=path):
+            summary.write_text("")
+            result = subprocess.run(
+                ["bash", "-c", step], capture_output=True, text=True, cwd=self.root, timeout=30,
+                env={**self.env, "RUNNER_TEMP": str(self.root), "GITHUB_STEP_SUMMARY": str(summary),
+                     "BASE": base, "GITHUB_SHA": candidate, "MANIFEST": manifest},
+            )
+            self.assertEqual(result.returncode == 0, success, result)
+            return summary.read_text()
+
+        passed = run(base, True)
+        self.assertIn("| evaluation | release | sensor | passed |", passed)
+        self.assertNotIn("Review details", passed)
+        self.assertIn("must be a regular", run(base, manifest=MANIFEST))
+        blocked = run(bad)
+        self.assertIn("sensor disproved", blocked)
+        self.assertIn("Synthetic input [5 x 39, 95 x 80]", blocked)
+        self.assertIn("Second input [100 x 38]", blocked)
+
+        raw = self.root / "diagnostic.json"
+        raw.write_text(json.dumps(dict(schema="pasco.diff/v1", scope="sensor", code=1,
+                                       status="invalid", message="Bad input\n```\n<img>\n# Title")))
+        cli.unlink()
+        cli.symlink_to(self.proxy("diff", raw, 1))
+        escaped = run(bad)
+        self.assertIn("Bad input", escaped)
+        self.assertEqual(escaped.count("```"), 2)
+        self.assertNotIn("<img>", escaped)
+        self.assertTrue(escaped.endswith("```\n"))
 
     def test_controller_and_composition_are_distinct_checks(self):
         base = self.owner(*ALL)

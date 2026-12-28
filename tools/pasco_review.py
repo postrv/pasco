@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SCOPES = ("cases", "sensor", "controller", "composition")
 SOURCE_LIMIT = 65536
 HEX = re.compile(r"[0-9a-f]{64}")

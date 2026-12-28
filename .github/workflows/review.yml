@@ -2,6 +2,12 @@ name: Pasco owner review
 
 on:
   workflow_call:
+    inputs:
+      manifest:
+        description: Path to the owner-approved manifest relative to the repository root
+        type: string
+        required: false
+        default: .pasco.json
 
 permissions:
   contents: read
@@ -40,26 +46,33 @@ jobs:
             echo "Set the PASCO_LINUX_SHA256 repository variable to the approved Linux archive digest." >&2
             exit 1
           fi
-          archive=pasco-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+          archive=pasco-0.2.1-x86_64-unknown-linux-gnu.tar.gz
           curl --fail --silent --show-error --location --retry 3 --max-time 90 \
-            "https://github.com/postrv/pasco/releases/download/v0.2.0/$archive" -o "$archive"
+            "https://github.com/postrv/pasco/releases/download/v0.2.1/$archive" -o "$archive"
           printf '%s  %s\n' "$APPROVED" "$archive" | sha256sum --check -
           tar -xzf "$archive"
       - name: Check the proposed data against the base policy
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          MANIFEST: ${{ inputs.manifest }}
         run: |
           set -euo pipefail
-          bundle="$PWD/pasco-0.2.0-x86_64-unknown-linux-gnu"
+          bundle="$PWD/pasco-0.2.1-x86_64-unknown-linux-gnu"
           cd snapshots.git
           report="$RUNNER_TEMP/review.json"
           result=0
           python3 -I "$bundle/tools/pasco_review.py" --pasco "$bundle/bin/pasco" \
-            --base "$BASE" --candidate "$GITHUB_SHA" > "$report" || result=$?
+            --base "$BASE" --candidate "$GITHUB_SHA" --manifest="$MANIFEST" > "$report" || result=$?
           cat "$report"
+          # Diagnostics may quote proposed source. Keep the fence intact
+          # and render markup as text even for multiline messages.
           jq -r '"## Pasco review \(.status)", "",
             "| Gate | Recipient | Check | Result |", "|---|---|---|---|",
-            (.checks[] | "| \(.gate) | \(.recipient) | \(.scope) | \(.status) |")' \
+            (.checks[] | "| \(.gate) | \(.recipient) | \(.scope) | \(.status) |"),
+            (.message | strings | select(length > 0) |
+              "", "### Review details", "", "```text",
+              (gsub("`"; "\\u0060") | gsub("<"; "\\u003c") | gsub(">"; "\\u003e")),
+              "```")' \
             "$report" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = 0
           jq -se --arg base "$BASE" --arg candidate "$GITHUB_SHA" '

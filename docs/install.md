@@ -1,14 +1,14 @@
-# Install Pasco 0.2.0
+# Install Pasco 0.2.1
 
 Read the [MIT + NO CLAUDE license](../LICENSE) before using or redistributing
-Pasco. Each [release](https://github.com/postrv/pasco/releases/tag/v0.2.0)
+Pasco. Each [release](https://github.com/postrv/pasco/releases/tag/v0.2.1)
 archive includes the license, a standalone CLI, a Python evaluation example
 with its law, and [review tooling](review.md).
 
 | Pilot platform | Archive |
 | --- | --- |
-| Ubuntu 24.04 x86-64 | `pasco-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS 15 Apple Silicon | `pasco-0.2.0-aarch64-apple-darwin.tar.gz` |
+| Ubuntu 24.04 x86-64 | `pasco-0.2.1-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS 15 Apple Silicon | `pasco-0.2.1-aarch64-apple-darwin.tar.gz` |
 
 These are the minimum supported platform versions for this pilot. Other
 platforms can try a source build. The binary needs no Rust, Lean or Python
@@ -20,9 +20,15 @@ standard library. Reviewing a Git repository also requires Git.
 In Bash, run the following in a fresh directory. It uses `curl`, `tar` and
 `shasum`. Use a native Apple Silicon shell on macOS.
 
+On macOS, use the `curl` instructions below and verify the checksum.
+The binary is ad hoc signed and has no Apple notarization, so
+[Gatekeeper](https://support.apple.com/en-us/102445) may block a browser
+download. If your organization requires notarization, use an approved
+source build or wait for a notarized release.
+
 ```bash
 install_pasco_demo() {
-    local version=0.2.0 target bundle archive url expected actual
+    local version=0.2.1 target bundle archive url expected actual
     case "$(uname -sm)" in
         "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
         "Darwin arm64") target=aarch64-apple-darwin ;;
@@ -47,7 +53,7 @@ install_pasco_demo() {
 install_pasco_demo
 ```
 
-Expect `pasco 0.2.0`. The command adds this version to the current shell's
+Expect `pasco 0.2.1`. The command adds this version to the current shell's
 search path. To keep it, move the extracted directory to a stable location
 and add its `bin` directory to your shell's `PATH`. Keep the license alongside
 the binary. The checksum detects download errors. It comes from the same
@@ -86,7 +92,7 @@ checkout. Packaging runs the newly built CLI to verify its version.
 
 ```sh
 cargo build --locked --offline --release --bin pasco --target "$target"
-python3 -I tools/package.py --target "$target" --version 0.2.0
+python3 -I tools/package.py --target "$target" --version 0.2.1
 ```
 
 Both files appear in `target/packages/`. Packaging uses a fixed file list,

@@ -58,8 +58,25 @@ pub fn review(args: &[String]) -> ExitCode {
             _ => true,
         })
         .collect::<Vec<_>>();
-    let (code, output) =
-        run(&args, sensor, json).unwrap_or_else(|msg| render(Report::invalid(msg), json));
+    // Split reviews select the sensor even without --sensor. Preserve that
+    // scope if argument parsing or I/O fails before an owner can be checked.
+    let sensor = sensor || args.contains(&"--law") || args.contains(&"--impl");
+    let (code, output) = run(&args, sensor, json).unwrap_or_else(|msg| {
+        let report = Report::invalid(msg);
+        if sensor {
+            render_sensor(
+                SensorReview {
+                    report,
+                    contract_id: None,
+                    monitor_id: None,
+                    recipients: Vec::new(),
+                },
+                json,
+            )
+        } else {
+            render(report, json)
+        }
+    });
     if writeln!(io::stdout().lock(), "{output}").is_err() {
         return ExitCode::FAILURE;
     }

@@ -19,7 +19,9 @@ Use `diff --sensor --law LAW --impl FILE --json` to name the scope
 explicitly. The split form retains its sensor-only meaning without that
 flag. Its CLI report adds `scope`, `contract_id`, `monitor_id` and the
 ordered `recipients` of emitted outputs. A plain decision has a null
-monitor ID. The complete-service form rejects `--sensor`. Use
+monitor ID. If a split request fails before validating the owner, the
+report retains sensor scope with null IDs and an empty recipient list.
+The complete-service form rejects `--sensor`. Use
 [`monitor`](monitors.md) for a controller and [`compose`](composition.md)
 for the full stage. The [reusable review](review.md) checks that each
 required result covers the correct scope and agrees on artifact identities.

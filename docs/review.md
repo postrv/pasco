@@ -99,16 +99,16 @@ regular Git blob up to 64 KiB, encoded in UTF-8. Use relative paths up to
 256 ASCII characters with letters, digits, underscores, dots, hyphens and
 directory separators. Duplicate keys, unknown fields, symlinks, incomplete
 streams, unproved results, and edits to the manifest, law or required grant
-block review. The CLI also accepts `--manifest PATH` for local repositories
-with an owner-selected location.
+block review. Use `--manifest PATH` to select a different file locally.
 
 ## Add GitHub Actions
 
 1. Review the Linux x86-64 archive digest from the [release](https://github.com/postrv/pasco/releases/tag/v0.2.0).
    Set the repository Actions variable `PASCO_LINUX_SHA256` to its 64 lowercase
    hex digits. The workflow checks that pin before extracting the package.
-2. Commit the caller below as `.github/workflows/pasco.yml`. Pin the
-   reusable workflow to the reviewed release commit for production.
+2. Commit the caller below as `.github/workflows/pasco.yml`. Keep the
+   full commit pin. Review workflow changes and the archive digest
+   together before upgrading.
 3. Protect the caller and its required status check through repository
    rules. Require the separate application test job if it tests foreign
    code. Bootstrap and change owner policy in a separately authorized
@@ -122,7 +122,18 @@ permissions:
   contents: read
 jobs:
   pasco:
-    uses: postrv/pasco/.github/workflows/review.yml@v0.2.0
+    uses: postrv/pasco/.github/workflows/review.yml@1b54f38d32787ebd7214fc1de60b32aeebbb8315 # v0.2.0
+```
+
+The v0.2.0 workflow above always reads `.pasco.json`. The next revision
+also shows failure reasons and synthetic counterexamples in the GitHub
+step summary. After pinning a revision with the optional `manifest` input,
+add the following alongside `uses` to override the default. Keep the path
+fixed in the owner-reviewed caller.
+
+```yaml
+    with:
+      manifest: approved/release.json
 ```
 
 The [workflow](https://github.com/postrv/pasco/blob/v0.2.0/.github/workflows/review.yml)

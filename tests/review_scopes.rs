@@ -78,3 +78,47 @@ fn selecting_the_sensor_still_validates_the_surrounding_contract() {
             .contains(r#""monitor_id":null"#)
     );
 }
+
+#[test]
+fn invalid_sensor_requests_keep_the_scope_without_claiming_an_owner() {
+    // A child of a regular file cannot exist, even in a dirty checkout.
+    let missing = "Cargo.toml/missing.pasco";
+    for args in [
+        &["--sensor", "--law", missing, "--impl", IMPL][..],
+        &["--law", LAW, "--impl", missing, "--sensor"],
+        &["--impl", missing, "--law", LAW],
+        &["--law", missing, "--impl", IMPL],
+        &["--sensor"],
+        &["--sensor", "--law", LAW, "--impl", IMPL, "--sensor"],
+        &["--law", LAW, "--impl"],
+    ] {
+        let result = cli(&[&["diff", "--json"][..], args].concat());
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert!(result.stderr.is_empty());
+        let json = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(json.lines().count(), 1);
+        assert!(json.contains(r#""code":1,"status":"invalid""#), "{json}");
+        assert!(
+            json.ends_with(concat!(
+                r#""scope":"sensor","contract_id":null,"monitor_id":null,"recipients":[]}"#,
+                "\n"
+            )),
+            "{json}"
+        );
+        if args.contains(&missing) {
+            assert!(json.contains(missing), "{json}");
+        }
+    }
+    let human = cli(&["diff", "--law", LAW, "--impl", missing]);
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .contains("Sensor only")
+    );
+
+    let complete = cli(&["diff", "--against", LAW, missing, "--json"]);
+    assert_eq!(complete.status.code(), Some(1));
+    let json = String::from_utf8(complete.stdout).unwrap();
+    assert!(json.contains(missing));
+    assert!(!json.contains(r#""scope""#));
+}

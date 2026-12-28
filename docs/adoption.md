@@ -240,3 +240,9 @@ make fixture generation the product and revisit recurring CI. If reviews
 stick but data import is unnecessary, move milestone 24 ahead of 23.
 Defer a hosted service, more optimizer work and live deployment control
 until a team can explain why it needs them.
+
+For each team, record the outcome of [license](../LICENSE) review as
+accepted, pending, declined or unassessed. Record any automatic scanner
+flag separately from the team's decision. Track time waiting for approval
+separately from hands-on setup time, and keep teams blocked by approval in
+the pilot count. A scanner flag alone tells us little about adoption.
