@@ -220,5 +220,21 @@ fn cli_preview_requires_the_matching_pin_and_never_overwrites_a_plan() {
     let stale = preview(&Digest::ZERO.to_string());
     assert!(!stale.status.success());
     assert!(stale.stdout.is_empty());
+    #[cfg(unix)]
+    {
+        // Matching the approved digest must never allow a symlink as input.
+        let link = path.with_extension("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let refused = Command::new(bin)
+            .args(["verify-plan", "--law", law, "--plan"])
+            .arg(&link)
+            .args(["--expect-plan", &pin])
+            .output()
+            .unwrap();
+        fs::remove_file(link).unwrap();
+        assert!(!refused.status.success());
+        assert!(refused.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("regular plan file"));
+    }
     fs::remove_file(path).unwrap();
 }

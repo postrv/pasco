@@ -28,6 +28,8 @@ The plan exporter prints three SHA-256 identifiers as lowercase hex.
 
 After verification, protect the approved plan digest separately from the deployed file. In a real review, verify and hash the same immutable snapshot. A digest provides identity. The owner controls which digests have approval.
 
+The CLI checks for a regular file of at most 512 KiB before opening it, compares the opened handle with the path before and after opening, and bounds the read independently. On Unix it compares device and inode. [Supported Unix targets](../src/cli/decisions/plan_file.rs) also open with nonblocking and no-follow flags so a substituted FIFO cannot make the CLI wait for a writer. Use a trusted, stable directory on other targets. These checks cannot prevent in-place writes. The digest check covers the exact bytes used for execution.
+
 For this example the following pin belongs to the six-count implementation of the original latency law. A different version needs its own review.
 
 ```sh

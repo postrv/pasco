@@ -1,11 +1,13 @@
 //! Owner-side utilities. Printing the result of an owner run never posts it.
 use super::{Storage, read_source};
 use pasco::Fuel;
-use pasco::decision::plan::{MAX_OWNER_BYTES, MAX_PLAN_BYTES};
+use pasco::decision::plan::MAX_OWNER_BYTES;
 use pasco::decision::{Decision, DecisionHistory};
 use pasco::digest::sha256;
 use std::io::{self, Read};
 use std::path::Path;
+
+mod plan_file;
 
 pub fn check(source: &str) -> Result<(), String> {
     let d = Decision::compile(source)?;
@@ -159,14 +161,7 @@ pub fn plan(args: &[String]) -> Result<(), String> {
 fn open_plan(source: &str, path: &str, pin: &str) -> Result<Decision, String> {
     let expected = pin.parse()?;
     let law = Decision::compile(source)?;
-    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    if !meta.is_file() || meta.len() > MAX_PLAN_BYTES as u64 {
-        return Err("expected a regular plan file of at most 512 KiB".into());
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_PLAN_BYTES as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("{path}: {e}"))?;
+    let bytes = plan_file::read(Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
     law.load_plan(&bytes, expected)
 }
 
