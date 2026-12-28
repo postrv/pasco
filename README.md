@@ -235,7 +235,7 @@ On the evolved farm kernel, native Rust reaches ~73 million batches/s (13.6 ns/b
 
 ## Trust Boundary & Limitations
 
-- **Evidence.** Lean checks normalized PDC1 and PDC2 statements. For
+- **Evidence.** Lean checks normalized PDC1, PDC2 and PDC3 statements. For
   [PDP1 plans](docs/plans.md), it also proves agreement, disclosure and
   logical costs for the modeled instructions under a separate typed law.
   Rust translates source, runs the native evaluator, binds physical sinks

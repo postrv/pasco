@@ -190,3 +190,68 @@ fn minimum_cases_expose_an_order_dependent_first_reading() {
             .any(|c| c.input == [4, 4, 3] && c.expected == [false])
     );
 }
+
+#[test]
+fn nested_cases_span_multiple_formulas_and_more_than_a_machine_word() {
+    let gate = |start| {
+        (start..start + 64)
+            .map(|t| format!("Max(batch) >= {t}"))
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    let law = format!(
+        "service Wide {{ input batch: Batch<u16,1>
+        law a = {} law b = {}
+        grant {{ fuel <= 192 cost oblivious domain out {{ observe a, b; quota 3 }} }}
+        emit out <- a, b, a evolve {{ preserves exact_output improves work verify <= 256000 }} }}",
+        gate(1),
+        gate(65)
+    );
+    let d = Decision::compile(&law).unwrap();
+    assert!(d.certificate().unwrap().starts_with(b"PDC3"));
+    let suite = d.cases(None, MAX_CASES, None).unwrap();
+    // The 129 feasible rows all duplicate boundary cases. Exhausting this
+    // generator must finish, including when the last unique case just fits.
+    assert_eq!(suite.cases.len(), 130);
+    assert!(!suite.truncated);
+    assert_eq!(d.cases(None, 130, None).unwrap(), suite);
+    for case in &suite.cases {
+        let x = case.input[0];
+        assert_eq!(case.expected, [x >= 64, x >= 128, x >= 64]);
+    }
+    let prefix = d.cases(None, 129, None).unwrap();
+    assert!(prefix.truncated);
+    assert_eq!(prefix.cases, suite.cases[..129]);
+}
+
+#[test]
+fn independent_patterns_stop_after_the_requested_prefix() {
+    let tests = (1..=32)
+        .map(|i| format!("CountAtLeast(batch, {i}) >= {}", 33 - i))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let law = format!(
+        "service Many {{ input batch: Batch<u16,32>
+        law all = {tests}
+        grant {{ fuel <= 1024 cost oblivious domain out {{ observe all; quota 1 }} }}
+        emit out <- all evolve {{ preserves exact_output improves work verify <= 256000 }} }}"
+    );
+    let d = Decision::compile(&law).unwrap();
+    let suite = d.cases(None, MAX_CASES, None).unwrap();
+    assert!(suite.truncated);
+    assert_eq!(suite.cases.len(), MAX_CASES);
+    assert!(
+        suite
+            .cases
+            .last()
+            .unwrap()
+            .reason
+            .starts_with("joint threshold pattern 0x")
+    );
+    for c in &suite.cases {
+        assert_eq!(
+            c.expected,
+            d.evaluate(&c.input, &mut Fuel::new(1024)).unwrap()
+        );
+    }
+}

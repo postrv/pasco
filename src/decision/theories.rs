@@ -7,7 +7,7 @@ use crate::diff::Report;
 use crate::evolution::Cost;
 
 /// One specialization to the enclosing decision's scalar type, unit and
-/// width. The certificate is a PDC1 or PDC2 statement about a single predicate.
+/// width. The certificate is a normalized PDC statement about a single predicate.
 /// It grants no access to a window or permission to release that predicate.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TheoryReview {

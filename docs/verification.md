@@ -55,7 +55,7 @@ of the latency artifact and the ledger behavior after a plan change.
 ## Independent decision replay
 
 With Elan and Lean 4.10.0 installed, type-check the proofs and run the
-binary decoder, disclosure and budget tests. Pass PDC1 or PDC2 paths to check
+binary decoder, disclosure and budget tests. Pass PDC1, PDC2 or PDC3 paths to check
 specific certificates as described in [Lean replay](lean.md). The separate
 rank test compares the Lean model with both Rust decision plans and the
 legacy Rust, scalar Wasm and SIMD Wasm graphs on 404 synthetic windows. It also requires Node.js.
@@ -111,6 +111,6 @@ The normalization harnesses cover `<`, `<=`, `>` and `>=` using the rank
 and count semantics in [Bucket.lean](../proofs/Bucket.lean). They start
 with a typed comparison and a symbolic statistic. Computing that statistic
 from readings, parsing equality into multiple tests and translating a
-whole service into PDC1 remain outside these harnesses. The stack checks
+whole service into PDC evidence remain outside these harnesses. The stack checks
 cover two expression shapes. The compiler, operating system and runtime
 are outside the model.

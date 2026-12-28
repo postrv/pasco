@@ -278,33 +278,56 @@ impl Decision {
     /// A bounded untrusted suggestion. No proof status is attached to this
     /// string. Admission re-parses and rechecks it just like an agent reply.
     pub fn count_proposal(&self) -> Option<String> {
+        // Match parser::boolean. Wrapping every binary operation would
+        // exhaust its nesting limit even on a flat chain of 32 tests.
+        fn operand((precedence, text): (u8, String), minimum: u8) -> String {
+            if precedence < minimum {
+                format!("({text})")
+            } else {
+                text
+            }
+        }
+
         let mut seen = BTreeSet::new();
         let mut source = String::new();
         for slot in &self.slots {
             if !seen.insert(&slot.name) {
                 continue;
             }
-            let mut stack = Vec::<String>::new();
+            let mut stack = Vec::new();
             for term in slot.expr.normalize(self.width) {
                 let part = match term {
-                    Term::Const(b) => b.to_string(),
-                    Term::Hit(a) => format!(
-                        "CountAtLeast(batch, {}{}) >= {}",
-                        a.threshold,
-                        parser::unit_suffix(&self.unit),
-                        a.needed
+                    Term::Const(b) => (3, b.to_string()),
+                    Term::Hit(a) => (
+                        3,
+                        format!(
+                            "CountAtLeast(batch, {}{}) >= {}",
+                            a.threshold,
+                            parser::unit_suffix(&self.unit),
+                            a.needed
+                        ),
                     ),
-                    Term::Not => format!("!({})", stack.pop()?),
+                    Term::Not => (3, format!("!{}", operand(stack.pop()?, 3))),
                     Term::And | Term::Or => {
-                        let b = stack.pop()?;
-                        let a = stack.pop()?;
-                        let op = if term == Term::And { "&&" } else { "||" };
-                        format!("({a} {op} {b})")
+                        let (p, op) = if term == Term::And {
+                            (2, " && ")
+                        } else {
+                            (1, " || ")
+                        };
+                        // Both operators associate to the left. Preserve
+                        // a right subtree even for equal precedence: the
+                        // certificate commits to the exact postfix tree.
+                        let right = operand(stack.pop()?, p + 1);
+                        let mut left = operand(stack.pop()?, p);
+                        left.push_str(op);
+                        left.push_str(&right);
+                        (p, left)
                     }
                 };
                 stack.push(part);
             }
-            source.push_str(&format!("implement {} = {}\n", slot.name, stack.pop()?));
+            let (_, expression) = stack.pop()?;
+            source.push_str(&format!("implement {} = {expression}\n", slot.name));
             if source.len() > MAX_PROPOSAL {
                 return None;
             }

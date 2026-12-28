@@ -47,9 +47,11 @@ normalized checks. The candidate additionally runs the standalone
 
 Both checks verify five fresh PDC1 certificates with [Lean](lean.md).
 The candidate also runs the [scale fixtures](../tools/baseline/scale.py)
-and replays all 21 successful proofs, including a 16-clause implication
-with different normalized formulas. Both 17-atom fixtures must stop at the
-cap. A hidden constituent in each 15-clause family must produce a pair of
+and replays all 27 successful proofs, including a 16-clause implication
+with different normalized formulas. Independent and nested gates with 17,
+32 and 64 clauses must pass at their exact PDC3 costs. Changing their
+last clause must return `unknown` without a witness.
+A hidden constituent in each 15-clause family must produce a pair of
 synthetic windows. To repeat the candidate checks locally, follow the
 [split review](decisions.md), [certificate replay](lean.md) and
 [quality theory](theories.md) commands. Export each quality theory with

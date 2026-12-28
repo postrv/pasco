@@ -9,13 +9,15 @@ import tempfile
 def fixture(n, workload):
     # Rising thresholds and decreasing required counts are independent.
     # With fixed rank, the last condition implies all preceding conditions.
-    query = [(80 + i if workload == "independent" else 94, 100 + 10*i)
+    # Preserve the 7002daf inputs, including the original fuel ceiling.
+    first = 80 if n <= 17 else 100 - n
+    query = [(first + i if workload == "independent" else 94, 100 + 10*i)
              for i in range(n)]
     body = " && ".join(f"OrderStatistic(batch, {rank}) >= {t}ms" for rank, t in query)
     law = f"""service Review {{
   input batch: Batch<Milliseconds:u32,100>
   law flag = {body}
-  grant {{ fuel <= 60000 cost oblivious domain out {{ observe flag; quota 1 }} }}
+  grant {{ fuel <= {max(60000, 3232 * n)} cost oblivious domain out {{ observe flag; quota 1 }} }}
   emit out <- flag
   evolve {{ preserves exact_output improves work verify <= 256000 }}
 }}"""
@@ -50,12 +52,24 @@ def main():
     data = []
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        for n in [3, 5, 8, 10, 11, 12, 13, 14, 15, 16, 17]:
+        counts = [3, 5, 8, 10, 11, 12, 13, 14, 15, 16, 17]
+        if output:
+            counts.extend([32, 64])
+        for n in counts:
             for workload in ["independent", "nested"]:
                 law, impl = fixture(n, workload)
-                expected = {0, 4} if not output else {0 if n <= 16 else 4}
+                expected = {0} if output else {0, 4}
                 cert = output / f"{workload}-{n}.pdc" if output else None
                 row = review(args.pasco, root, law, impl, expected, cert)
+                if output and n > 16:
+                    if row["verify_used"] != 42 * n + 13 or not cert.read_bytes().startswith(b"PDC3"):
+                        raise ValueError(f"unexpected PDC3 schedule for {n} {workload} clauses")
+                    # Even a late change must block admission without starting a search.
+                    last = 100 + 10 * (n - 1)
+                    changed = impl.replace(f"{last}ms", f"{last + 1}ms")
+                    denied = review(args.pasco, root, law, changed, {4})
+                    if denied["witness"] is not None or denied["second_witness"] is not None:
+                        raise ValueError("unproved comparison returned a witness")
                 print(n, workload, row["status"], row["verify_used"])
                 data.append([n, workload, row["status"], row["verify_used"]])
         if output:

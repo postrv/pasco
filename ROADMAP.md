@@ -41,11 +41,11 @@ Each fixture uses 100 u32 millisecond values. The law conjoins rank thresholds. 
 | 14 | unknown, 255,934 | admitted, 247,508 |
 | 15 | unknown, 255,994 | unknown, 255,994 |
 
-The [checker](https://github.com/postrv/pasco/blob/7002daf/src/decision/checker.rs#L127) charges for assignments before excluding impossible ones. With 15 nested tests only 16 of 32,768 rows can occur. Exhausting the 256,000 budget correctly leaves the answer open. A separate 16-atom limit still applies.
+The [checker](https://github.com/postrv/pasco/blob/7002daf/src/decision/checker.rs#L127) charges for assignments before excluding impossible ones. With 15 nested tests only 16 of 32,768 rows can occur. Exhausting the 256,000 budget correctly leaves the answer open. That revision also capped all proofs at sixteen atoms.
 
-### Recheck with milestone 15
+### Recheck with milestone 15 and PDC3
 
-Both 15-clause fixtures now use 780 verifier units. The 16-clause fixtures use 847. The independent and nested 17-atom fixtures both return unknown. The scale check also forces the fallback by reducing the entire nested gate to its strongest clause, and checks that emitting a hidden constituent still fails.
+Both 15-clause fixtures now use 780 verifier units. The 16-clause fixtures use 847. [PDC3](docs/lean.md#verification-schedules) admits both independent and nested 17-, 32- and 64-clause fixtures at 727, 1,357 and 2,701 units respectively. Above 16 atoms it checks equality and disclosure by projection alone. The 32- and 64-clause independent fixtures start at rank `100 − clauses` to keep every rank in range. Both families raise the execution fuel grant to fit the larger reference plan while keeping the verification ceiling unchanged. The scale check also forces the fallback by reducing the entire nested gate to its strongest clause, and checks that emitting a hidden constituent still fails.
 
 ```sh
 cargo build --locked --offline --bin pasco

@@ -49,6 +49,78 @@ fn rollback_restores_the_plan_and_advances_the_head() {
 }
 
 #[test]
+fn pdc3_replays_a_wide_rank_to_count_upgrade_and_rollback() {
+    // Thresholds rise as the required counts fall, so all 64 tests are
+    // independent. Neither admission nor replay can enumerate these rows.
+    let mut ranks = Vec::new();
+    let mut counts = Vec::new();
+    for i in 0..64 {
+        let threshold = 100 + i;
+        ranks.push(format!("OrderStatistic(batch, {i}) >= {threshold}"));
+        counts.push(format!("CountAtLeast(batch, {threshold}) >= {}", 64 - i));
+    }
+    let source = format!(
+        "service Wide {{ input batch: Batch<u32,64> law flag = {}
+        grant {{ fuel <= 133120 cost oblivious domain release {{ observe flag; quota 1 }} }}
+        emit release <- flag evolve {{ preserves exact_output improves work verify <= 256000 }} }}",
+        ranks.join(" && ")
+    );
+    let mut book = DecisionHistory::new(&source).unwrap();
+    let anchor = book.active().impl_id();
+    let proof = book.active().certificate().unwrap();
+    assert!(proof.starts_with(b"PDC3"));
+
+    let proposal = book.active().count_proposal().unwrap();
+    assert_eq!(
+        proposal.trim(),
+        format!("implement flag = {}", counts.join(" && "))
+    );
+    let mut budget = VerifyFuel::new(book.active().verify_limit());
+    let report = book
+        .try_upgrade(book.head_digest(), &proposal, &mut budget)
+        .unwrap();
+    assert_eq!(report.verify_used + budget.remaining(), 256_000);
+    let archive = book.encode();
+    // Normalization gives the rank anchor and count upgrade the same proof.
+    assert_eq!(
+        archive.windows(proof.len()).filter(|p| *p == proof).count(),
+        2
+    );
+    let head = book.head_digest();
+    let mut replayed = DecisionHistory::open(&source, &archive, Some(head)).unwrap();
+    assert_eq!(replayed.encode(), archive);
+    assert_eq!(replayed.active().impl_id(), book.active().impl_id());
+    assert_ne!(replayed.active().impl_id(), anchor);
+    assert_eq!(replayed.active().cost().work, 4096);
+
+    replayed.rollback().unwrap();
+    let rolled = replayed.encode();
+    assert!(DecisionHistory::open(&source, &rolled, Some(head)).is_err());
+    let restored = DecisionHistory::open(&source, &rolled, Some(replayed.head_digest())).unwrap();
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(restored.active().impl_id(), anchor);
+    assert_eq!(restored.encode(), rolled);
+}
+
+#[test]
+fn count_proposal_preserves_mixed_precedence_and_right_subtrees() {
+    let source = "service Mixed {
+        input batch: Batch<u32,100>
+        law a = OrderStatistic(batch, 90) >= 100
+        law b = OrderStatistic(batch, 94) >= 200
+        law c = OrderStatistic(batch, 98) >= 300
+        law flag = (a || b) && (true && !(b || !a)) || (b || c)
+        grant { fuel <= 20000 cost oblivious domain release { observe flag; quota 1 } }
+        emit release <- flag evolve { preserves exact_output improves work verify <= 2000 }
+    }";
+    let rank = Decision::compile(source).unwrap();
+    let proposal = rank.count_proposal().unwrap();
+    let count = rank.with_impl(&proposal).unwrap();
+    // Semantic equivalence alone would allow reassociation.
+    assert_eq!(count.certificate().unwrap(), rank.certificate().unwrap());
+}
+
+#[test]
 fn refusal_spends_only_metered_work_and_never_mutates_history() {
     let mut book = DecisionHistory::new(LAW).unwrap();
     let original = book.encode();

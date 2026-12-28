@@ -281,12 +281,13 @@ fn whole_file_review_protects_the_grant_and_split_review_checks_the_algorithm() 
 }
 
 #[test]
-fn nested_tautologies_prune_impossible_rows_but_respect_the_atom_bound() {
+fn nested_tautologies_prune_impossible_rows_but_respect_the_search_bound() {
     let base = law("u64", "true")
         .replace("3000", "10000")
         .replace("4000", "256000");
     // The maximum crosses these ordered thresholds in only n+1 ways.
     // PDC2 can explore all of them, including at the 16-atom boundary.
+    // PDC3 cannot use search to equate true with true || conditions.
     for (n, code) in [(14, 0), (15, 0), (16, 0), (17, 4)] {
         let conditions = (1..=n)
             .map(|i| format!("Max(batch) >= {i}"))

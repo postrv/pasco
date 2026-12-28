@@ -308,6 +308,26 @@ theorem compositional_sound (atoms : List Atom) (d : Domain) (cover : covers ato
     exact List.map_congr_left fun e he => projected_sound (asValues p) (asValues q)
       d.views same e (List.all_eq_true.mp ok.2 e he)
 
+/-- Projection does not require a runtime atom index. The complete list
+    below is used only in the proof. In particular, neither this list nor
+    the exhaustive table is evaluated by the PDC3 checker. -/
+theorem compositional_factors (d : Domain) (ok : compositional d = true) (M : Nat) :
+    ∃ t : Table, ∀ xs : Window M, let r := row d (windowCounts xs)
+      r.law = r.plan ∧ t.lookup r.view = some r.plan := by
+  let all := d.views ++ d.laws ++ d.plans
+  let atoms := all.bind atomsOf
+  have includeAll (es : List Expr) (sub : ∀ e ∈ es, e ∈ all) : covered atoms es = true := by
+    apply List.all_eq_true.mpr
+    intro e he
+    apply List.all_eq_true.mpr
+    intro a ha
+    exact decide_eq_true (List.mem_bind.mpr ⟨e, sub e he, ha⟩)
+  have cover : covers atoms d = true := by
+    simp only [covers, Bool.and_eq_true]
+    refine ⟨⟨includeAll _ ?_, includeAll _ ?_⟩, includeAll _ ?_⟩ <;>
+      intro e he <;> simp [all, he]
+  exact checkDomain_sound atoms d (compositional_sound atoms d cover ok) M
+
 /-- Only visit prefixes with no true atom forcing a false one. Every
     consistent prefix extends to a leaf by closing its positive set under
     implication. The row allowance therefore bounds internal work as well.

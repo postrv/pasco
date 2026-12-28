@@ -2,7 +2,7 @@
 
 For independent checks of the actual instructions, owner budgets and logical price, use [physical plan review](plans.md). This page covers standalone normalized evidence.
 
-The decision checker consumes the same **PDC1 or PDC2 bytes** that the Rust
+The decision checker consumes the same **PDC1, PDC2 or PDC3 bytes** that the Rust
 decision verifier exports. Its job is to check two claims for every
 declared recipient, across all fixed-width windows of the declared unsigned
 scalar type.
@@ -38,7 +38,8 @@ installation.
 
 The replay command stops at the first failure. It exits 0 for a successful
 check, 1 for malformed input or tool failure, 2 for a failed equality or
-disclosure condition and 4 for work exhaustion. It has no authority to
+disclosure condition and 4 for an incomplete proof (budget exhaustion or
+an unproved PDC3 projection). It has no authority to
 change policy or deploy an implementation.
 
 ## What the proofs cover
@@ -64,7 +65,9 @@ different thresholds are suffix sums of the same bucket histogram.
   binary trie. `checkDomain_sound` constructs the factorization through that
   trie, and `partition_refinement` derives the two-window guarantee.
   `compositional_sound` shows why whole-view projection proves the same
-  claim without enumerating rows. `explore_mem` proves that pruning cannot
+  claim without enumerating rows. For PDC3, `compositional_factors` builds
+  the full atom list solely in the proof. The PDC3 checker needs no truth
+  table. `explore_mem` proves that pruning cannot
   omit a real window from a completed fallback search.
 - [Witness.lean](../proofs/Witness.lean) proves that each feasible assignment
   on in-bounds atoms has a concrete machine-integer witness. Place the
@@ -86,13 +89,13 @@ different thresholds are suffix sums of the same bucket histogram.
 
 ## Wire format
 
-Integers are unsigned and little endian. Both versions contain public normalized
+Integers are unsigned and little endian. All three versions contain public normalized
 expressions. No private readings, destination handles or execution keys
-occur in either format.
+occur in the evidence.
 
 | Field in order | Encoding |
 | --- | --- |
-| Magic | Four ASCII bytes `PDC1` or `PDC2` |
+| Magic | Four ASCII bytes `PDC1`, `PDC2` or `PDC3` |
 | Scalar width | u8, one of 16, 32, 64 |
 | Batch width | u16, 1 through 4,096 |
 | Domain count | u8, 1 through 16 |
@@ -110,33 +113,44 @@ checker rejects trailing bytes.
 
 ## Verification schedules
 
-Both readers cap a file at 65,536 bytes and admit at most 16 distinct
-atoms. Each proof has at most 256,000 units. Lean's `checkWithLimit`
-also accepts a tighter allowance for a decoded certificate. Write `k`
-for the atom count, `B` for the encoded byte length, `S` for the output
-count and `E` for total instructions across all expressions plus the
-number of domains.
+Both readers cap a file at 65,536 bytes. Only schedules with truth
+assignment search have a 16-atom ceiling. Each proof has at most
+256,000 units. Lean's `checkWithLimit` also accepts a tighter allowance
+for a decoded certificate. Here `k` counts distinct atoms across views,
+laws and plans. `B` is the encoded byte length, `S` the output count
+and `E` the total instructions across all expressions plus the number
+of domains.
 
 - **PDC1** pays `B + (1 + k) × 2^k`, plus `E` per feasible row. This
   preserves the original full-table schedule. Rust emits PDC1 for fewer
   than eight atoms and reproduces it exactly on old history records.
 - **PDC2** pays `B + k² + S` for decoding and matching expressions,
-  the implication matrix and one projection check per slot. If every
+  implication checks and one projection check per slot. If every
   normalized law equals its corresponding plan and every output is
   constructed from whole authorized views, constants and Boolean
   operators, the proof is complete. For example, observing `A && B`
   authorizes `!(A && B)`. Extracting `A` alone needs a separate argument.
-- Otherwise PDC2 also pays `k + E` for each feasible row. It explores
-  atoms in descending lexicographic order of threshold and required
+  If the direct proof fails, PDC2 also pays `k + E` per feasible row.
+  It explores atoms in descending lexicographic order of threshold and required
   count, visiting false before true and pruning inconsistent prefixes.
   Each path has at most `k` choices. An unfinished search can produce a
   counterexample. Acceptance always requires complete coverage.
+- **PDC3** applies only above sixteen distinct atoms. It pays `B + S + E`.
+  It requires identical normalized law and plan trees for every slot and
+  the same whole-view projection check as PDC2 for each recipient.
+  Finding seventeen distinct atoms determines the version. Both checkers
+  still validate every instruction, including those in later slots.
+  If projection or equality cannot be proved, the result is `unknown`
+  without a witness. Increasing the budget cannot enable search here.
 
 Rust selects PDC2 at eight through sixteen atoms. In this range
 `k² + S ≤ 2^k`. Even if every assignment is feasible, a successful
-PDC2 proof fits the allowance of its PDC1 counterpart. Both schedules
-use the same expression encoding. Their version bytes distinguish
-the work accounting used for each [history record](decision-history.md).
+PDC2 proof fits the allowance of its PDC1 counterpart. Standalone replay
+continues to accept both earlier versions with zero to sixteen atoms.
+[PDP1](plans.md) requires the canonical version for the atom count.
+The version byte also selects the work accounting used for each
+[history record](decision-history.md). Lean clients can inspect
+`PDC.Certificate.version` (`.v1`, `.v2` or `.v3`), which replaces `v2`.
 
 The [scale tests](../tests/decision_scale.rs) and
 [Lean fixtures](../proofs/DecisionTests.lean) check exact boundaries.
@@ -145,6 +159,12 @@ pays 780 units for a direct projection. Fifteen nested thresholds
 rewritten to the highest alone pay 1,812 units for all sixteen feasible
 rows. A permutation of fifteen independent clauses can still exhaust the
 budget. In that case the answer is `unknown`.
+
+For a single authorized conjunction of `n` distinct tests, one domain and
+one slot, PDC3 costs `42n + 13` units. At 64 tests that is 2,318 bytes,
+381 instructions, one domain and one slot, for a total of 2,701.
+Multiple slots can exceed 64 distinct tests in total. The 128-instruction
+limit on each expression and the overall byte limit still apply.
 
 ## Trust boundary
 

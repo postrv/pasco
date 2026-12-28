@@ -19,7 +19,7 @@ private def report (path success : String) (result : Verdict) : IO UInt32 := do
   | .accepted => IO.println s!"{path}   {success}"; return 0
   | .invalid reason => IO.eprintln s!"{path}   invalid input ({reason})"; return 1
   | .rejected => IO.eprintln s!"{path}   agreement, disclosure, binding or cost failed"; return 2
-  | .exhausted => IO.eprintln s!"{path}   verification budget exceeded"; return 4
+  | .exhausted => IO.eprintln s!"{path}   verification incomplete (budget exhausted or projection unproved)"; return 4
 
 private def checkFiles : List String → IO UInt32
   | [] => return 0

@@ -198,11 +198,15 @@ views, 64 emitted slots, 32 parser nesting levels and 128 operations per
 expanded or normalized expression.
 
 The `verify` cap is at most 256,000 units. Each proof pays one per
-certificate byte. PDC1 charges for all truth assignments. At eight or
-more distinct tests, PDC2 charges for compositional checks and explores
-only feasible rows when needed. See the [exact schedules](lean.md#verification-schedules).
-The candidate report shows the comparison cost. Validation of the owner
-and the combined theory checks each have their own allowance. Proof
-problems above 16 distinct tests or 64 KiB of certificate data, or checks
-that exhaust the allowance without a conclusive result, return
-`unknown`. No sampling fallback can approve a proposal.
+certificate byte. Below eight distinct normalized tests PDC1 charges for
+all truth assignments. From eight through sixteen tests PDC2 tries a
+direct proof, then explores feasible rows if needed. Above sixteen tests
+PDC3 requires identical normalized formulas, with every output built
+from its recipient’s whole authorized views, constants and Boolean
+operators. A rank rewritten as its exact count can qualify. Even a
+reordering of the same clauses may require search and return `unknown`.
+
+See the [exact schedules](lean.md#verification-schedules). The candidate
+report shows the comparison cost. Validation of the owner and the combined
+theory checks each have their own allowance. Proofs above 64 KiB and
+inconclusive checks return `unknown` and block admission.

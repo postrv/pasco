@@ -90,7 +90,9 @@ example, the latency gate with a proposed cutoff of five produces
 `counterexample batch 95× 200ms, 5× 201ms`. The first 95 readings are
 200 milliseconds and the final five are 201 milliseconds. A disclosure
 failure also shows the second batch. Both arrays in `--json` retain every
-reading as an integer, including repeated values.
+reading as an integer, including repeated values. Rust callers constructing
+`Report` literals directly should set `witness_suffix` to the unit suffix
+or an empty string for unitless readings. `Report::new` defaults to the latter.
 
 ## Machine output
 

@@ -31,16 +31,15 @@ private def measure (domains : List Domain) : Option Size := do
       bytes := bytes + 2 + n + 10 * hits.length
       guard (bytes ≤ maxBytes)
       for a in hits do
-        if a ∉ atoms then
-          guard (atoms.length < 16)
-          atoms := insertAtom a atoms
-  return ⟨atoms, bytes, terms⟩
+        atoms := trackAtom atoms a
+  let ordered := if atoms.length ≤ maxSearchAtoms then atoms.foldr insertAtom [] else atoms
+  return ⟨ordered, bytes, terms⟩
 
 /-- Routing is fixed by the typed contract. Only the per-domain ordered
     vectors are needed for checking these locally reconstructed obligations. -/
 private def Size.certificate (s : Size) (b : Bundle) (ds : List Domain) : Certificate :=
   { maxReading := b.maximum, width := b.width, atoms := s.atoms, domains := ds,
-    bytes := s.bytes, instructions := s.terms, v2 := decide (8 ≤ s.atoms.length) }
+    bytes := s.bytes, instructions := s.terms, version := canonicalVersion s.atoms.length }
 
 private def verify (b : Bundle) (ds : List Domain) (limit : Nat) : Verdict × Nat :=
   match measure ds with

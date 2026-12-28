@@ -7,6 +7,7 @@ that a digest mismatch cannot conceal an omission in the Rust checker.
 
 from dataclasses import dataclass
 from hashlib import sha256
+import json
 from pathlib import Path
 from struct import pack
 import subprocess
@@ -326,12 +327,83 @@ def scaled_cases(suite):
     projection = suite.emit("projection", nested, "implement flag = flag")
     f = suite.emit("implication", nested, "implement flag = CountAtLeast(batch,8) >= 3")
     if not all(p.evidence.startswith(b"PDC2") for p in (projection, f)):
-        raise ValueError("Expected PDC2 for large decisions")
+        raise ValueError("Expected PDC2 for eight tests")
+    suite.check("premature-pdc3", projection, projection.with_evidence(b"PDC3" + projection.evidence[4:]), 1)
     # The revised physical test agrees with its revised certificate but
     # accepts two large readings. The minimum requires all three.
     code = f.with_code(count(8, 2))
     cert = f.evidence[:-len(atom(8, 3))] + atom(8, 2)
     suite.check("false-implication", f, code[:-len(f.evidence)] + cert, 2)
+
+
+def wide_cases(suite):
+    # Each of the theory, reference and replacement checks independently
+    # spends 2318 bytes + 1 slot + 3 * 127 instructions + 1 domain.
+    minimum = " && ".join(f"Min(batch) >= {i}" for i in range(1, 65))
+    counts = " && ".join(f"CountAtLeast(batch,{i}) >= 3" for i in range(1, 65))
+    law = f"""service Wide {{ input batch: Batch<u16,3>
+      theory All {{ law = {minimum} implement = {counts} }}
+      law flag = All
+      grant {{ fuel <= 192 cost oblivious domain release {{ observe flag; quota 1 }} }}
+      emit release <- flag
+      evolve {{ preserves exact_output improves work verify <= 2701 }}
+    }}"""
+    f = suite.emit("wide-exact", law, "implement flag = All")
+    if not f.evidence.startswith(b"PDC3") or len(f.evidence) != 2318:
+        raise ValueError("Unexpected PDC3 statement for 64 tests")
+    short = suite.root / "wide-short.law.pasco"
+    short.write_text(law.replace("2701", "2700"), encoding="utf-8")
+    owner = replace_once(f.owner, pack("<Q", 2701), pack("<Q", 2700))
+    tight = Fixture(short, owner, replace_once(f.plan, f.owner, owner), f.evidence)
+    suite.check("wide-short", tight, tight.plan, 4)
+    for version in (b"PDC1", b"PDC2", b"PDC4"):
+        suite.check(f"wide-{version.decode()}", f, f.with_evidence(version + f.evidence[4:]), 1)
+
+    # The version is determined after 17 distinct atoms. Still check the
+    # very last physical query and its normalized counterpart in full.
+    code = replace_once(f.plan[f.code:-len(f.evidence)], count(64, 3)[2:], count(65, 3)[2:])
+    tail = atom(64, 3)[2:] + b"\x03"
+    if not f.evidence.endswith(tail):
+        raise ValueError("Expected the last count followed by a conjunction")
+    head = f.evidence[:-len(tail)]
+    changed = head + atom(65, 3)[2:] + b"\x03"
+    suite.check("wide-malformed", f, f.with_evidence(head + atom(64, 4)[2:] + b"\x03"), 1)
+    suite.check("wide-code", f, f.with_code(code), 2)
+    suite.check("wide-evidence", f, f.with_evidence(changed), 2)
+    suite.check("wide-both", f, f.with_code(code)[:-len(f.evidence)] + changed, 4)
+
+    # verify-plan reports a generic failure. Check the corresponding Rust
+    # review verdict too. Failed projection supplies no counterexample.
+    candidate = suite.root / "wide-both.impl.pasco"
+    candidate.write_text("implement flag = " + counts.replace(",64)", ",65)"), encoding="utf-8")
+    report = json.loads("\n".join(pasco("diff", "--law", f.law, "--impl", candidate,
+                                        "--json", success=False)))
+    if (report["code"] != 4 or report["verify_used"] != 2701
+            or report["witness"] is not None or report["second_witness"] is not None):
+        raise ValueError(report)
+
+    # Across domains the atom count can exceed one expression's limit.
+    # Revise only audit's view. Release's authority cannot justify audit's
+    # output, even when every law still equals its implementation.
+    split = f"""service Split {{ input batch: Batch<u16,3>
+      law flag = {minimum}
+      law tail = Min(batch) >= 65
+      grant {{ fuel <= 195 cost oblivious
+        domain audit {{ observe tail; quota 1 }}
+        domain release {{ observe flag, tail; quota 1 }}
+      }}
+      emit audit <- tail
+      emit release <- flag
+      evolve {{ preserves exact_output improves work verify <= 4000 }}
+    }}"""
+    f = suite.emit("wide-split", split, "implement flag = flag implement tail = tail")
+    source = suite.root / "wide-disclosure.law.pasco"
+    source.write_text(split.replace("observe tail", "observe Min(batch) >= 66"), encoding="utf-8")
+    view = b"audit\x01\x01" + pack("<HBBQ", 1, 6, 0, 65)
+    owner = replace_once(f.owner, view, view[:-8] + pack("<Q", 66))
+    evidence = f.evidence.replace(atom(65, 3), atom(66, 3), 1)
+    plan = replace_once(f.with_evidence(evidence), f.owner, owner)
+    suite.check("wide-disclosure", Fixture(source, owner, plan, evidence), plan, 4)
 
 
 def main():
@@ -344,6 +416,7 @@ def main():
         routing_cases(suite)
         owner_cases(suite)
         scaled_cases(suite)
+        wide_cases(suite)
         suite.replay()
 
 

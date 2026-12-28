@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) type Verdict<T> = Result<T, Box<Report>>;
 type Formula = Vec<Term>;
 
+const MAX_SEARCH_ATOMS: usize = 16;
+
 /// Preserve the exact accounting and bytes of PDC1 records during replay.
 /// An archive can mix versions after an existing history is extended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,27 +181,39 @@ impl Problem {
             .chain(self.slots.iter().flat_map(|(_, a, b)| [a, b]))
         {
             terms += formula.len();
+            // Once a seventeenth distinct test selects PDC3, no atom
+            // index is needed. Still meter and check every formula.
             for term in formula {
+                if atoms.len() > MAX_SEARCH_ATOMS {
+                    break;
+                }
                 if let Term::Hit(a) = term {
                     atoms.insert(*a);
                 }
             }
         }
-        if atoms.len() > 16 {
-            return Err(unknown(report, "More than 16 distinct count tests."));
+        let k = atoms.len();
+        let wide = k > MAX_SEARCH_ATOMS;
+        if wide && schedule == Schedule::Legacy {
+            return Err(unknown(
+                report,
+                "PDC1 supports at most 16 distinct count tests.",
+            ));
         }
         // Use the existing byte and row charges for small proofs and all
         // old records. With k >= 8 and at most 64 output slots, k² + slots
         // never exceeds 2^k. Even a full PDC2 search therefore costs at
         // most its PDC1 counterpart, including when owner budgets are tight.
-        let k = atoms.len();
-        let v2 = schedule == Schedule::Current && k >= 8;
-        if v2 {
+        // PDC3 has no search. Its charge depends on the full instruction
+        // and domain counts, independent of the truncated atom index.
+        let project_first = schedule == Schedule::Current && k >= 8;
+        if project_first {
             let Some(version) = bytes.get_mut(3) else {
                 return Err(unknown(report, "Missing certificate version."));
             };
-            *version = b'2';
-            charge(k * k + self.slots.len(), report)?;
+            *version = if wide { b'3' } else { b'2' };
+            let overhead = if wide { terms } else { k * k };
+            charge(overhead + self.slots.len(), report)?;
             if self.slots.iter().all(|(domain, law, plan)| {
                 law == plan
                     && self
@@ -208,6 +222,12 @@ impl Problem {
                         .is_some_and(|views| projected(views, plan))
             }) {
                 return Ok(bytes);
+            }
+            if wide {
+                return Err(unknown(
+                    report,
+                    "PDC3 requires identical normalized formulas and outputs derived from each recipient's authorized views. Search is limited to 16 distinct count tests.",
+                ));
             }
         }
         let atoms: Vec<_> = atoms.into_iter().collect();
@@ -232,7 +252,7 @@ impl Problem {
         let mut feasible = Feasible::new(&atoms);
         let mut next_legacy = 0;
         'rows: while !feasible.pending.is_empty() {
-            if v2 && let Err(e) = charge(k + terms, report) {
+            if project_first && let Err(e) = charge(k + terms, report) {
                 if difference.is_some() {
                     break;
                 }
@@ -245,7 +265,7 @@ impl Problem {
                 .iter()
                 .rev()
                 .fold(0u32, |m, b| (m << 1) | u32::from(*b));
-            if !v2 {
+            if !project_first {
                 // PDC1 paid for every mask, including skipped ones. Bill
                 // each in its old order so even a partial charge is exact.
                 // The last feasible row is always the all-true mask.

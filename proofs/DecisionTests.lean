@@ -20,6 +20,9 @@ import Witness
 /-- info: 'Bucket.partition_refinement' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms Bucket.partition_refinement
+/-- info: 'Bucket.compositional_factors' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Bucket.compositional_factors
 /-- info: 'Bucket.checkDomain_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Bucket.checkDomain_iff
@@ -63,6 +66,7 @@ private def malformed (name : String) (bytes : ByteArray) : IO Unit := do
 private def one (expr : Bytes) := encode [expr] [(expr, expr)]
 
 private def v2 (bytes : ByteArray) : ByteArray := bytes.set! 3 50
+private def v3 (bytes : ByteArray) : ByteArray := bytes.set! 3 51
 
 private def exactBudget (name : String) (bytes : ByteArray) (limit : Nat) : IO Unit := do
   let .ok c := decode bytes | throw (IO.userError s!"{name} failed to decode")
@@ -108,6 +112,39 @@ private def testV2 : IO Unit := do
   let composed := v2 (encode views [(gate, gate)])
   exactBudget "compound view" composed (composed.size + 5)
 
+private def testV3 : IO Unit := do
+  let atoms := (List.range 64).map fun i => atom (100 + i) (64 - i)
+  for n in [17, 32, 64] do
+    let terms := atoms.take n
+    let gate := conjunction terms
+    let whole := v3 (one gate)
+    malformed "legacy large projection" (one gate)
+    malformed "v2 large projection" (v2 (one gate))
+    expect s!"{n} independent atoms" whole .accepted
+    -- B = 36n + 14, S = 1, E = 6n - 2 (including one domain).
+    exactBudget s!"{n} projection" whole (42*n + 13)
+    let composed := v3 (encode (terms.map fun a => frame [a]) [(gate, gate)])
+    expect s!"{n} separate grants" composed .accepted
+    let hidden := frame [atom 100 64]
+    expect "a hidden constituent" (v3 (encode [gate] [(hidden, hidden)])) .exhausted
+    expect "a different plan" (v3 (encode [gate] [(gate, hidden)])) .exhausted
+    expect "equivalent permutation requires search"
+      (v3 (encode [gate] [(gate, conjunction terms.reverse)])) .exhausted
+  -- No new aggregate cap across slots. The checker stops tracking new
+  -- atoms after selecting v3 but must validate and compare every one.
+  let a := conjunction atoms
+  let b := conjunction ((List.range 64).map fun i => atom (200 + i) (64 - i))
+  let pair := v3 (encode [a,b] [(a,a), (b,b)])
+  expect "128 distinct atoms across two slots" pair .accepted
+  exactBudget "two slots" pair (pair.size + 2 + 6*127 + 1)
+  expect "changed final slot" (v3 (encode [a,b] [(a,a), (b,a)])) .exhausted
+  expect "missing final grant" (v3 (encode [a] [(a,a), (b,b)])) .exhausted
+  malformed "late invalid count" (v3 (encode [a] [(a, frame [atom 301 101])]))
+  malformed "late invalid instruction" (v3 (encode [a] [(a, frame [[7]])]))
+  malformed "trailing data in v3" (pair.push 0)
+  malformed "v3 with 16 unique atoms" (v3 (one (conjunction (atoms.take 16))))
+  malformed "v3 with repeated atom" (v3 (one (conjunction (List.replicate 64 (atom 1 2)))))
+
 def run : IO Unit := do
   let a := atom 201 6
   let b := atom 101 2
@@ -150,7 +187,7 @@ def run : IO Unit := do
   malformed "invalid bits" (same.set! 4 24)
   malformed "empty batch" (same.set! 5 0)
   malformed "batch cap" (same.set! 6 16)
-  malformed "wrong magic" (same.set! 3 51)
+  malformed "wrong magic" (same.set! 3 52)
   malformed "trailing data" (same.push 0)
   malformed "oversize" (ByteArray.mk (Array.mkArray (maxBytes + 1) 0))
   for i in [:same.size] do malformed s!"prefix {i}" (same.extract 0 i)
@@ -159,7 +196,8 @@ def run : IO Unit := do
   expect "assignment cap" (encode (views.take 16) [(views.head!, views.head!)]) .exhausted
   expect "evaluation cap" (encode (views.take 14) [(views.head!, views.head!)]) .exhausted
   testV2
-  IO.println "PDC1/PDC2 mutation, budget, semantic and disclosure checks passed."
+  testV3
+  IO.println "PDC1/PDC2/PDC3 mutation, budget, semantic and disclosure checks passed."
 
 end Tests
 

@@ -72,7 +72,7 @@ Use `Decision::plan_bytes()` on any admitted decision, including `history.active
 
 The theorem is relative to Lean's interpretation of the two byte strings. Approval of the typed law, source parsing and expansion, correctness of the compiled Rust interpreter, wall-clock behavior, history freshness, physical routing, scheduling, durable storage and delivery remain separate responsibilities. Structural byte limits bound decoding. Verification units and execution work are separate logical measures.
 
-The independent checker exits 0 for acceptance, 1 for malformed input or a tool error, 2 for a failed semantic, binding or price check and 4 for exhaustion. Every nonzero exit blocks admission. Run `python3 -I tools/test_plans.py` after a debug build to compare Rust and Lean on valid and deliberately corrupted inputs. The test driver and admission command have separate entry points.
+The independent checker exits 0 for acceptance, 1 for malformed input or a tool error, 2 for a failed semantic, binding or price check and 4 for an incomplete proof (budget exhaustion or an unproved PDC3 projection). Every nonzero exit blocks admission. Run `python3 -I tools/test_plans.py` after a debug build to compare Rust and Lean on valid and deliberately corrupted inputs. The test driver and admission command have separate entry points.
 
 ## Wire format
 
@@ -84,7 +84,7 @@ All integers are unsigned little-endian. Strings use a u16 byte length followed 
 | Owner | u32 byte count and exact typed owner file |
 | Price | u64 work and u64 depth |
 | Implementation | `Pasco decision implementation v1` plus NUL, u8 scalar bits, u16 width, u8 slot count and one expression per slot |
-| Evidence | Remaining bytes, exactly one [PDC1 or PDC2](lean.md) statement |
+| Evidence | Remaining bytes, exactly one [PDC1, PDC2 or PDC3](lean.md) statement |
 
 Limits are 384 KiB for the owner, 512 KiB for the full plan and 64 KiB for the evidence. The [owner encoding](../src/decision.rs) starts with `Pasco decision contract v1` plus NUL, or v2 for services with theories. Then come service name, nominal unit, u8 scalar bits, u16 width, u64 fuel and verify limits, u8 objective (1 work, 2 depth, 3 Pareto), u8 disjoint flag, u64 cadence and u64 window budget. Zero denotes an absent cadence or budget. Next come the named laws and, in v2, theory bodies. Each map starts with its u8 size and stores name/expression pairs in ascending name order. The u8 domain count precedes name, u8 quota, u8 view count and view expressions for each domain. The u8 output count precedes name, u8 zero-based domain index and reference expression for each ordered slot.
 

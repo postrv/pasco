@@ -5,15 +5,17 @@ use pasco::decision::{Decision, review};
 fn fixture(n: usize, nested: bool) -> (String, String) {
     let mut laws = Vec::new();
     let mut plans = Vec::new();
+    let first = if n <= 17 { 80 } else { 100 - n };
+    let fuel = 60000.max(3232 * n);
     for i in 0..n {
         let t = 100 + 10 * i;
-        let idx = if nested { 94 } else { 80 + i };
+        let idx = if nested { 94 } else { first + i };
         laws.push(format!("OrderStatistic(batch, {idx}) >= {t}"));
         plans.push(format!("CountAtLeast(batch, {t}) >= {}", 100 - idx));
     }
     let law = format!(
         "service Test {{ input batch: Batch<u32,100> law flag = {}
-        grant {{ fuel <= 60000 cost oblivious domain release {{ observe flag; quota 1 }} }}
+        grant {{ fuel <= {fuel} cost oblivious domain release {{ observe flag; quota 1 }} }}
         emit release <- flag evolve {{ preserves exact_output improves work verify <= 256000 }} }}",
         laws.join(" && ")
     );
@@ -33,12 +35,15 @@ fn exact_budget(law: &str, plan: &str, expected: usize) {
 #[test]
 fn version_selection_and_costs_match_the_independent_checker() {
     for nested in [false, true] {
-        for n in [7, 8, 12, 15, 16] {
+        for n in [7, 8, 12, 15, 16, 17, 32, 64] {
             let (law, plan) = fixture(n, nested);
             let admitted = Decision::compile(&law).unwrap().with_impl(&plan).unwrap();
             let proof = admitted.certificate().unwrap();
             if n < 8 {
                 assert!(proof.starts_with(b"PDC1"));
+            } else if n > 16 {
+                assert!(proof.starts_with(b"PDC3"));
+                exact_budget(&law, &plan, 42 * n + 13);
             } else {
                 assert!(proof.starts_with(b"PDC2"));
                 exact_budget(&law, &plan, proof.len() + n * n + 1);
@@ -47,8 +52,6 @@ fn version_selection_and_costs_match_the_independent_checker() {
                 exact_budget(&law, &plan, 780);
             }
         }
-        let (law, plan) = fixture(17, nested);
-        assert_eq!(review(&law, &plan).code, 4);
     }
 }
 
@@ -135,4 +138,57 @@ fn authorization_is_compositional_and_local_to_each_recipient() {
     let plan = "implement other = other";
     let cert = Decision::compile(&composed).unwrap().certificate().unwrap();
     exact_budget(&composed, plan, cert.len() + 15 * 15 + 1);
+}
+
+#[test]
+fn wide_checks_require_complete_equality_and_recipient_local_projection() {
+    let (law, plan) = fixture(64, false);
+    let views = plan
+        .trim_start_matches("implement flag = ")
+        .replace(" && ", ", ");
+    let granted = law.replace("observe flag", &format!("observe {views}"));
+    let d = Decision::compile(&granted)
+        .unwrap()
+        .with_impl(&plan)
+        .unwrap();
+    let proof = d.certificate().unwrap();
+    assert!(proof.starts_with(b"PDC3"));
+    // 64 one-op views, 2 × 127 instructions, one domain and one slot.
+    exact_budget(&granted, &plan, proof.len() + 64 + 2 * 127 + 2);
+
+    let last = "CountAtLeast(batch, 730) >= 1";
+    let changed = plan.replace(last, "CountAtLeast(batch, 730) >= 2");
+    assert_ne!(changed, plan);
+    // Only audit can observe the last constituent independently.
+    let limited = law.replace(
+        "domain release",
+        &format!("domain audit {{ observe {last}; quota 1 }} domain release"),
+    );
+    let hidden = limited
+        .replace("grant {", &format!("law hidden = {last} grant {{"))
+        .replace("emit release <- flag", "emit release <- hidden");
+    for report in [
+        review(&granted, &changed),
+        review(&hidden, "implement hidden = hidden"),
+        review(&limited, &format!("implement flag = {last}")),
+    ] {
+        assert_eq!(report.code, 4, "{report:?}");
+        assert!(report.message.contains("PDC3"));
+        assert!(report.witness.is_none() && report.second_witness.is_none());
+    }
+    // The owner may still negate an entire authorized view.
+    let composed = limited
+        .replace("grant {", "law other = !flag grant {")
+        .replace("emit release <- flag", "emit release <- other");
+    assert_eq!(review(&composed, "implement other = other").code, 0);
+}
+
+#[test]
+fn distinct_atoms_in_the_candidate_alone_can_cross_the_search_limit() {
+    let (law, plan) = fixture(16, false);
+    let extra = format!("{plan} && CountAtLeast(batch, 990) >= 1");
+    let report = review(&law, &extra);
+    assert_eq!(report.code, 4);
+    assert!(report.message.contains("PDC3"));
+    assert!(report.witness.is_none());
 }

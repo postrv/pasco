@@ -41,7 +41,7 @@ def Bundle.execute (b : Bundle) (ps : List Program) (xs : Window b.maximum) : Bi
 def matchesEvidence (b : Bundle) (c : PDC.Certificate) : Bool :=
   decide (c.maxReading = b.maximum ∧ c.width = b.width ∧
     c.domains = b.groups.map (fun g => g.domain b) ∧
-    c.v2 = decide (8 ≤ c.atoms.length) ∧
+    c.version = PDC.canonicalVersion c.atoms.length ∧
     c.slotOrder.map (fun i => b.groups[i]?.map Group.name) =
       b.bindings.map (fun binding => some binding.1))
 

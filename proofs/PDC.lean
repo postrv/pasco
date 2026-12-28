@@ -1,5 +1,5 @@
 /-
-  An independent, bounded decoder for the Rust host's PDC1 and PDC2 certificates.
+  An independent, bounded decoder for PDC1, PDC2 and PDC3 certificates.
   There is no dependency on the host, its parser or the search procedure.
   Byte order is little endian. Counts and lengths are validated before use.
 -/
@@ -10,15 +10,36 @@ open Bucket
 
 def maxBytes := 65536
 def maxWork := 256000
+def maxSearchAtoms := 16
+
+inductive Version
+  | v1 | v2 | v3
+  deriving DecidableEq, Repr
+
+/-- Keep precisely enough distinct atoms to select the cost schedule.
+    Every expression is still decoded and checked, including atoms after
+    the seventeenth distinct one. Only the search schedules need an index. -/
+def trackAtom (atoms : List Atom) (a : Atom) : List Atom :=
+  if atoms.length > maxSearchAtoms ∨ a ∈ atoms then atoms else a :: atoms
+
+def canonicalVersion (k : Nat) : Version :=
+  if k < 8 then .v1 else if k ≤ maxSearchAtoms then .v2 else .v3
+
+-- PDC2 has historically also supported small standalone certificates.
+private def supports (version : Version) (k : Nat) : Bool :=
+  match version with
+  | .v1 | .v2 => decide (k ≤ maxSearchAtoms)
+  | .v3 => decide (maxSearchAtoms < k)
 
 structure Certificate where
   maxReading : Nat
   width : Nat
+  /-- Complete for PDC1 and PDC2, capped at 17 entries for PDC3. -/
   atoms : List Atom
   domains : List Domain
   bytes : Nat
   instructions : Nat
-  v2 : Bool := false
+  version : Version := .v1
   /-- Retain global binding order for the physical checker. -/
   slotOrder : List Nat := []
 
@@ -49,10 +70,7 @@ private def readAtom (m n : Nat) : Parse Atom := do
   let k ← readLE 2
   if t = 0 ∨ t > m ∨ k = 0 ∨ k > n then throw "atom outside the domain"
   let a : Atom := ⟨t, k⟩
-  let s ← get
-  if a ∉ s.atoms then
-    if s.atoms.length ≥ 16 then throw "too many atoms"
-    set {s with atoms := a :: s.atoms}
+  modify fun s => {s with atoms := trackAtom s.atoms a}
   return a
 
 private def readExpr (m n : Nat) : Parse Expr := do
@@ -88,8 +106,11 @@ def insertAtom (a : Atom) : List Atom → List Atom
 private def readCertificate : Parse Certificate := do
   for c in [80, 68, 67] do
     if (← byte) ≠ c then throw "expected PDC"
-  let version ← byte
-  if version ≠ 49 ∧ version ≠ 50 then throw "unknown PDC version"
+  let version ← match ← byte with
+    | 49 => pure Version.v1
+    | 50 => pure Version.v2
+    | 51 => pure Version.v3
+    | _ => throw "unknown PDC version"
   let bits ← byte
   if bits ≠ 16 ∧ bits ≠ 32 ∧ bits ≠ 64 then throw "invalid scalar width"
   let m := 2 ^ bits - 1
@@ -123,9 +144,9 @@ private def readCertificate : Parse Certificate := do
       throw "undeclared domain"
   let s ← get
   if s.pos ≠ s.bytes.size then throw "trailing data"
-  let v2 := version == 50
-  let atoms := if v2 then s.atoms.foldr insertAtom [] else s.atoms
-  return ⟨m, n, atoms, domains.toList, s.pos, s.instructions, v2, order.reverse⟩
+  if !supports version s.atoms.length then throw "atom count incompatible with PDC version"
+  let atoms := if version = .v2 then s.atoms.foldr insertAtom [] else s.atoms
+  return ⟨m, n, atoms, domains.toList, s.pos, s.instructions, version, order.reverse⟩
 
 def decode (bytes : ByteArray) : Except String Certificate := do
   if bytes.size > maxBytes then throw "oversized certificate"
@@ -153,7 +174,7 @@ private def checkV1 (c : Certificate) (limit : Nat) : Verdict × Nat :=
   if total > limit then (.exhausted, 0)
   else if allRows c choices then (.accepted, limit - total) else (.rejected, 0)
 
-/-- PDC2 charges once for the encoded problem, the implication matrix and
+/-- PDC2 charges once for the encoded problem, implication checks and
     the per-slot projection checks. The fallback pays for a path per row
     plus instruction and domain evaluation. Never round the allowance up. -/
 private def checkV2 (c : Certificate) (limit : Nat) : Verdict × Nat :=
@@ -172,11 +193,23 @@ private def checkV2 (c : Certificate) (limit : Nat) : Verdict × Nat :=
       else (.exhausted, 0)
     else (.rejected, 0)
 
+/-- PDC3 checks the complete ordered formulas by projection only. Failure
+    to derive a projection or equality supplies no counterexample. -/
+private def checkV3 (c : Certificate) (limit : Nat) : Verdict × Nat :=
+  let slots := c.domains.foldl (fun n d => n + d.plans.length) 0
+  let cost := c.bytes + slots + c.instructions + c.domains.length
+  if cost > limit then (.exhausted, 0)
+  else if c.domains.all compositional then (.accepted, limit - cost)
+  else (.exhausted, 0)
+
 /-- Return unspent fuel only on success, for a sequence of obligations
     sharing a single verifier allowance. Every failure ends that sequence. -/
 def checkMetered (c : Certificate) (limit : Nat) : Verdict × Nat :=
-  if c.atoms.length > 16 then (.invalid "too many atoms", 0)
-  else if c.v2 then checkV2 c (min limit maxWork) else checkV1 c (min limit maxWork)
+  if !supports c.version c.atoms.length then (.invalid "atom count incompatible with PDC version", 0)
+  else match c.version with
+    | .v1 => checkV1 c (min limit maxWork)
+    | .v2 => checkV2 c (min limit maxWork)
+    | .v3 => checkV3 c (min limit maxWork)
 
 /-- Use this after decode, with a tighter owner budget when available. -/
 def checkWithLimit (c : Certificate) (limit : Nat) : Verdict :=
@@ -244,14 +277,26 @@ private theorem checkV2_sound (c : Certificate) (limit : Nat)
     · contradiction
   · contradiction
 
+private theorem checkV3_sound (c : Certificate) (limit : Nat)
+    (ok : (checkV3 c limit).1 = .accepted) : Factors c := by
+  unfold checkV3 at ok
+  dsimp only at ok
+  split at ok
+  · contradiction
+  split at ok
+  · rename_i valid
+    exact fun d hd => compositional_factors d (List.all_eq_true.mp valid d hd) _
+  · contradiction
+
 private theorem factors (c : Certificate) (limit : Nat)
     (ok : checkWithLimit c limit = .accepted) : Factors c := by
   unfold checkWithLimit checkMetered at ok
   split at ok
   · contradiction
   split at ok
-  · exact checkV2_sound c _ ok
   · exact checkV1_sound c _ ok
+  · exact checkV2_sound c _ ok
+  · exact checkV3_sound c _ ok
 
 theorem checkWithLimit_sound (c : Certificate) (limit : Nat)
     (ok : checkWithLimit c limit = .accepted) :
