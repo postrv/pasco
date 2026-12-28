@@ -46,33 +46,56 @@ fn projected(views: &[Formula], terms: &[Term]) -> bool {
     stack == [(0, true)]
 }
 
-/// At most one suspended sibling per level. Atom order is increasing
-/// (threshold, needed), so an atom only forces bits at or below its own
-/// position. Branch high to low, skipping the false branch of each forced
-/// bit. Implication is transitive, so a single union closes the true branch.
-struct Feasible<'a> {
-    demands: &'a [u32],
-    pending: Vec<(usize, u32)>,
+/// Enumerate implication-closed rows in ascending binary order. Atoms
+/// must be sorted by (threshold, needed) and unique. As we move from high
+/// to low, every earlier choice has a threshold at least as large. Thus
+/// the largest positive count seen so far forces every count ≤ it.
+///
+/// Start with all bits false. A pending index represents the unexplored
+/// true sibling of an unforced false choice. Setting that bit increases
+/// the count bound to exactly its own count. The higher bits stay in place,
+/// so traversal needs only a single reusable row and one index per level.
+/// No machine-word mask or exponential allocation, even for large suites.
+pub(super) struct Feasible<'a> {
+    atoms: &'a [Atom],
+    pending: Vec<usize>,
+    row: Vec<bool>,
 }
 
 impl<'a> Feasible<'a> {
-    fn new(demands: &'a [u32]) -> Self {
-        let mut pending = Vec::with_capacity(demands.len() + 1);
-        pending.push((demands.len(), 0));
-        Self { demands, pending }
+    pub(super) fn new(atoms: &'a [Atom]) -> Self {
+        debug_assert!(atoms.is_sorted());
+        let mut pending = Vec::with_capacity(atoms.len() + 1);
+        pending.push(atoms.len());
+        Self {
+            atoms,
+            pending,
+            row: vec![false; atoms.len()],
+        }
     }
-}
 
-impl Iterator for Feasible<'_> {
-    type Item = u32;
-    fn next(&mut self) -> Option<u32> {
-        let (depth, mask) = self.pending.pop()?;
-        for (i, demand) in self.demands.iter().take(depth).enumerate().rev() {
-            if mask & (1 << i) == 0 {
-                self.pending.push((i, mask | demand));
+    // Lend the row to both callers without allocating a copy per leaf.
+    pub(super) fn next(&mut self) -> Option<&[bool]> {
+        let depth = self.pending.pop()?;
+        let mut bound = 0;
+        if let Some(a) = self.atoms.get(depth) {
+            *self.row.get_mut(depth)? = true;
+            bound = a.needed;
+        }
+        for (i, (a, bit)) in self
+            .atoms
+            .iter()
+            .zip(&mut self.row)
+            .take(depth)
+            .enumerate()
+            .rev()
+        {
+            *bit = a.needed <= bound;
+            if !*bit {
+                self.pending.push(i);
             }
         }
-        Some(mask)
+        Some(&self.row)
     }
 }
 
@@ -188,19 +211,6 @@ impl Problem {
             }
         }
         let atoms: Vec<_> = atoms.into_iter().collect();
-        let demands: Vec<u32> = atoms
-            .iter()
-            .map(|a| {
-                atoms.iter().enumerate().fold(0, |m, (j, b)| {
-                    if a.threshold >= b.threshold && a.needed >= b.needed {
-                        m | (1 << j)
-                    } else {
-                        m
-                    }
-                })
-            })
-            .collect();
-
         let witness = |row: u32| {
             let mut xs = vec![0u64; self.width];
             // Raise the upper tail only. Use the nearest lower boundary
@@ -219,45 +229,42 @@ impl Problem {
         };
         let mut partitions = vec![BTreeMap::<u64, (u64, u32)>::new(); self.views.len()];
         let mut difference = None;
-        let mut legacy = 0..(1u32 << k);
-        let mut feasible = Feasible::new(&demands);
-        loop {
-            let row = if v2 {
-                if feasible.pending.is_empty() {
+        let mut feasible = Feasible::new(&atoms);
+        let mut next_legacy = 0;
+        'rows: while !feasible.pending.is_empty() {
+            if v2 && let Err(e) = charge(k + terms, report) {
+                if difference.is_some() {
                     break;
                 }
-                // Reserve for the whole path and all domains before descent.
-                if let Err(e) = charge(k + terms, report) {
-                    if difference.is_some() {
-                        break;
+                return Err(e);
+            }
+            let Some(bits) = feasible.next() else { break };
+            // Search is limited to 16 bits. The wide case generator uses
+            // the borrowed row directly and never packs a machine word.
+            let row = bits
+                .iter()
+                .rev()
+                .fold(0u32, |m, b| (m << 1) | u32::from(*b));
+            if !v2 {
+                // PDC1 paid for every mask, including skipped ones. Bill
+                // each in its old order so even a partial charge is exact.
+                // The last feasible row is always the all-true mask.
+                for _ in next_legacy..=row {
+                    if let Err(e) = charge(1 + k, report) {
+                        if difference.is_some() {
+                            break 'rows;
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
                 }
-                let Some(row) = feasible.next() else { break };
-                row
-            } else {
-                let Some(row) = legacy.next() else { break };
-                if let Err(e) = charge(1 + k, report) {
-                    if difference.is_some() {
-                        break;
-                    }
-                    return Err(e);
-                }
-                if demands
-                    .iter()
-                    .enumerate()
-                    .any(|(i, mask)| row & (1 << i) != 0 && row & mask != *mask)
-                {
-                    continue;
-                }
+                next_legacy = row + 1;
                 if let Err(e) = charge(terms, report) {
                     if difference.is_some() {
                         break;
                     }
                     return Err(e);
                 }
-                row
-            };
+            }
             let eval = |formula: &Formula| {
                 truth(formula, |a| {
                     atoms.binary_search(&a).is_ok_and(|i| row & (1 << i) != 0)
@@ -390,7 +397,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pruned_search_matches_exhaustive_values_and_witnesses() {
+    fn feasible_rows_match_exhaustive_implication_closure_in_mask_order() {
+        for k in 0..=12 {
+            for counts in [[1, 2, 3], [1, 1, 1], [3, 2, 1]] {
+                let mut atoms: Vec<_> = (0..k)
+                    .map(|i| Atom {
+                        threshold: 1 + (i / 3) as u64,
+                        needed: counts[i % 3],
+                    })
+                    .collect();
+                atoms.sort();
+                atoms.dedup();
+                let mut rows = Feasible::new(&atoms);
+                for mask in 0..(1usize << atoms.len()) {
+                    let bits: Vec<_> = (0..atoms.len()).map(|i| mask & (1 << i) != 0).collect();
+                    let closed = atoms.iter().zip(&bits).all(|(a, &present)| {
+                        !present
+                            || atoms.iter().zip(&bits).all(|(b, &forced)| {
+                                forced || a.threshold < b.threshold || a.needed < b.needed
+                            })
+                    });
+                    if closed {
+                        assert_eq!(rows.next(), Some(bits.as_slice()));
+                    }
+                }
+                assert_eq!(rows.next(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn large_nested_and_independent_rows_are_lazy() {
+        let mut atoms: Vec<_> = (1..=256)
+            .map(|threshold| Atom {
+                threshold,
+                needed: 1,
+            })
+            .collect();
+        let mut rows = Feasible::new(&atoms);
+        for n in 0..=atoms.len() {
+            let bits = rows.next().unwrap();
+            assert_eq!(bits.partition_point(|&b| b), n);
+        }
+        assert_eq!(rows.next(), None);
+        for (i, a) in atoms.iter_mut().enumerate() {
+            a.needed = 256 - i as u16;
+        }
+        let mut rows = Feasible::new(&atoms);
+        for n in 0..=256usize {
+            let bits = rows.next().unwrap();
+            assert!(
+                bits.iter()
+                    .enumerate()
+                    .all(|(i, &bit)| bit == (i < 9 && n & (1 << i) != 0))
+            );
+        }
+    }
+
+    #[test]
+    fn pruned_search_matches_legacy_values_and_witnesses() {
         // Generate 8..12 correlated atoms, varying which subexpressions are
         // granted. Compare the same obligation under both cost schedules.
         for count in 8..=12 {

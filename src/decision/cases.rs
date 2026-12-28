@@ -1,6 +1,6 @@
 //! Deterministic, public test vectors. These are examples, never authority
 //! to release a result or a proof about a foreign implementation.
-use super::{Atom, Decision, Term, truth};
+use super::{Atom, Decision, Term, checker::Feasible, truth};
 use crate::digest::{Digest, Hasher};
 use std::collections::BTreeSet;
 
@@ -187,40 +187,41 @@ fn generate(n: usize, max: u64, atoms: &[Atom], mut push: impl FnMut(Vec<u64>, S
             }
         }
     }
-    // Enumerate feasible truth patterns, not subsets of raw readings. A
-    // true bound forces every weaker one. Visit at most 2^16 small masks
-    // and allocate a window only for a feasible pattern. Different patterns
-    // give different windows. This hard cap is also enforced by admission.
-    let demands: Vec<u32> = atoms
-        .iter()
-        .map(|a| {
-            atoms.iter().enumerate().fold(0, |bits, (i, b)| {
-                if a.threshold >= b.threshold && a.needed >= b.needed {
-                    bits | (1 << i)
-                } else {
-                    bits
-                }
-            })
-        })
-        .collect();
-    for mask in 0..(1u32 << atoms.len()) {
-        if demands
-            .iter()
-            .enumerate()
-            .any(|(i, d)| mask & (1 << i) != 0 && mask & d != *d)
-        {
-            continue;
-        }
+    // A single joint witness per feasible pattern. Stop as soon as the
+    // suite is full, even when there are more atoms than machine bits.
+    let mut feasible = Feasible::new(atoms);
+    while let Some(bits) = feasible.next() {
         let mut xs = vec![0; n];
-        for (i, a) in atoms.iter().enumerate() {
-            if mask & (1 << i) != 0 {
+        for (a, &present) in atoms.iter().zip(bits) {
+            if present {
                 for x in xs.iter_mut().rev().take(usize::from(a.needed)) {
                     *x = (*x).max(a.threshold);
                 }
             }
         }
-        if !push(xs, format!("joint threshold pattern {mask:#x}")) {
+        if !push(
+            xs,
+            format!("joint threshold pattern 0x{}", hex_pattern(bits)),
+        ) {
             return;
         }
+    }
+}
+
+// Keep the original diagnostic order and spelling, with no width limit.
+fn hex_pattern(bits: &[bool]) -> String {
+    let digits: String = bits
+        .chunks(4)
+        .rev()
+        .map(|chunk| {
+            let value = chunk.iter().rev().fold(0u32, |n, b| 2 * n + u32::from(*b));
+            char::from_digit(value, 16).unwrap_or('0')
+        })
+        .skip_while(|&c| c == '0')
+        .collect();
+    if digits.is_empty() {
+        "0".into()
+    } else {
+        digits
     }
 }
