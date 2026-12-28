@@ -1,5 +1,6 @@
 //! Total, bounded decisions. An owner controls all grants and ordered outputs.
 //! A replacement can supply expressions only. Its evidence is re-derived.
+pub mod cases;
 mod checker;
 mod expr;
 pub mod history;

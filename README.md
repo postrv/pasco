@@ -48,6 +48,7 @@ breach. The proposed change would raise a false alarm.
 
 | What to try next | Guide |
 | --- | --- |
+| Test existing Rust and Python code against a law | [Generate synthetic cases](docs/cases.md) |
 | Block an agent change that reveals which clause of a private evaluation failed | [Two-window counterexamples and the decision language](docs/decisions.md) |
 | Check a proposal against the protected base revision | [Review outcomes](docs/diff.md) and [CI setup](docs/ci.md) |
 | Run the old Rust predicate in parallel, then release one bit per scheduled window | [Prepared services and ledgers](docs/windows.md) |

@@ -19,6 +19,7 @@ const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
        pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
        pasco diff --law LAW --impl IMPL [--json]
+       pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
        pasco theories LAW [--cert NAME --out NEW.pdc]
        pasco certify --law LAW --impl IMPL --out NEW.pdc
        pasco evolve LAW [--logbook FILE [--expect-head HEX]] [--attempts N]
@@ -158,6 +159,7 @@ fn legacy(args: &[String]) -> Result<(), &'static str> {
 
 fn cli(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, tail @ ..] if cmd == "cases" => cli::cases(tail),
         [cmd, tail @ ..] if cmd == "theories" => cli::decisions::theories(tail),
         [cmd, tail @ ..] if cmd == "certify" => cli::decisions::certify(tail),
         [cmd, path] if cmd == "check" && path.ends_with(".pasco") => cli::check(path),

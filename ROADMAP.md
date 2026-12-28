@@ -1,6 +1,6 @@
 # Pasco after 7002daf · fixed intent across upgrades
 
-A research proposal, with a checked model and a reproducible baseline. Only the experiments are implemented. Timings below describe a suggested work order.
+A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. The baseline measurements below are historical. Timings below describe a suggested work order.
 
 ## Milestones
 

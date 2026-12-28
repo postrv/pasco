@@ -1,4 +1,6 @@
 //! The local CLI acts as the batch owner. Its noticeboard lasts for one invocation.
+mod cases;
+pub use cases::cases;
 pub mod decisions;
 mod review;
 pub use review::review;
