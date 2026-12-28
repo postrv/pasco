@@ -85,6 +85,22 @@ jobs:
                 --strategy "$work/$strategy.pasco" --json
             done
           fi
+          if [[ $CHECKER == candidate || -f examples/agency/canary.trial ]]; then
+            # The checker owns the incumbent, labels and thresholds. The base
+            # job consumes strategy blobs only. No proposed guest runs there.
+            read_candidate "examples/agency/four.strategy.pasco" "$work/four.pasco"
+            target/debug/pasco compete --law examples/canary.law.pasco \
+              --baseline examples/slow.strategy.pasco --trial examples/agency/canary.trial \
+              --expect-trial bfcd0026888705f757ae2e0f5274f2148da172f0d462917bccc1a6a6250991eb \
+              --train examples/agency/training.tsv --holdout examples/agency/argo.tsv \
+              --strategy "$work/four.pasco" --strategy "$work/fast.pasco" --json |
+              tee "$work/competition.json"
+            jq -es 'length == 1 and (.[0] |
+              .schema == "pasco.compete/v1" and .code == 0 and .status == "recommended"
+              and .attempts == 2 and .holdout.attempt == 2 and .holdout.failures == []
+              and (.training.submissions | length == 2 and all(.status == "admitted" and .failures == []))
+              and .holdout.controller_id == .training.submissions[1].controller_id)' "$work/competition.json"
+          fi
           for gate in "${gates[@]}"; do
             law="examples/$gate.law.pasco"
             impl="examples/$gate.impl.pasco"

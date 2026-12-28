@@ -1,0 +1,10 @@
+synthetic-healthy	safe	HHH
+synthetic-recovered	safe	FHHH
+synthetic-rollback	unsafe	FF
+synthetic-late-failure	unsafe	HHFF
+synthetic-error	unknown	H?
+synthetic-gap	unknown	HH?H
+synthetic-deadline	unknown	FHFHFH
+synthetic-inconclusive	unknown	H?
+synthetic-truncated	unknown	HF
+synthetic-slow-recovery	safe	HHFHHH

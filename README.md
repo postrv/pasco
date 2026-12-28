@@ -17,7 +17,8 @@ and forbids unsafe code.
 
 An owner can also permit several actions at a rollout stage. Pasco
 checks that a new controller honors every obligation inherited from a
-previous one. See the [temporal model](docs/temporal.md) and [roadmap](ROADMAP.md).
+previous one. Agents can [learn strategies from counterexamples](docs/agency.md)
+and compete on the owner's workloads. See the [temporal model](docs/temporal.md) and [roadmap](ROADMAP.md).
 
 ## Review an agent's change
 
@@ -58,6 +59,7 @@ breach. The proposed change would raise a false alarm.
 | Verify and load the approved executable expressions and price | [Physical plan review](docs/plans.md) |
 | Check normalized evidence independently, including larger gates | [Lean proofs and their scope](docs/lean.md) |
 | Replay a canary and check whether a strategy can inherit a failure | [Temporal contracts](docs/monitors.md) |
+| Compare admitted strategies against an incumbent and a frozen holdout | [Strategy trials](docs/agency.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
 ## Would a rollout advance too early?
@@ -71,6 +73,19 @@ The simulated baseline promotes after two healthy minutes. Pasco holds.
 The next two windows fail, so Pasco proposes rollback. Try the full
 [offline Argo Rollouts demo](docs/argo.md) to see what waiting costs.
 The playbacks are synthetic and never change cluster state.
+
+## Can an agent improve the controller?
+
+An import-free Wasm agent proposes actions without seeing a single
+rollout. Pasco returns four counterexamples before the agent learns
+a legal three-window strategy. On ten frozen synthetic Argo runs it
+advances three safe builds that the incumbent left open or paused.
+Neither controller advances either unsafe build.
+
+[Run the demo](docs/agency.md#run-the-canary-demo) to inspect each repair,
+compare the scores, and replay both controllers through the same verified
+sensor. The owner sets the constraints before search. Only one finalist
+gets a holdout comparison. The result is a recommendation for review.
 
 ## A farm graph in 21 lines
 

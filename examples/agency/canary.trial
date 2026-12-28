@@ -1,0 +1,16 @@
+trial v1
+monitor 6f6b2ac28b783a121a94fe9f312be1f14ac154d56093483578d69571b24b19de
+baseline d25db179964eb9a523df8937e989c8f910a4835ada1e3a3a1d7a2e8f401ded5f
+training b11f891978d4e9bb73f5997376faf10f9ed744434bb9aa7c36cb8624ac34d1a3
+holdout 74a5ee883212d43a91960ff4d16cb8c1b31582cd765ba34e557c738184bb9cb6
+objective safe_delay
+min_gain 3
+min_safe 3
+min_unsafe 2
+max_unsafe_advances 0
+max_unsafe_exposure 8
+max_aborts 0
+max_pauses 4
+max_open 1
+attempts 48
+edges 2880

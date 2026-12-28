@@ -14,6 +14,11 @@ pub(super) struct Storage {
 }
 
 impl Storage {
+    /// Publish a new artifact without loading an existing destination.
+    pub(super) fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        publish(path, None, bytes)
+    }
+
     pub(super) fn open(path: &Path, create: bool) -> Result<Self, String> {
         let bytes =
             read(path).map_err(|e| format!("Cannot read logbook {}: {e}", path.display()))?;
@@ -122,10 +127,10 @@ fn publish(path: &Path, original: Option<&[u8]>, bytes: &[u8]) -> io::Result<()>
         file.sync_all()?;
         drop(file);
         let directory = lock_directory(parent)?;
-        if read(path)?.as_deref() != original {
-            return Err(io::Error::other("logbook changed since it was opened"));
-        }
-        if original.is_some() {
+        if let Some(expected) = original {
+            if read(path)?.as_deref() != Some(expected) {
+                return Err(io::Error::other("logbook changed since it was opened"));
+            }
             fs::rename(&temp, path)?;
         } else {
             // A hard link atomically publishes a new file only if still absent.

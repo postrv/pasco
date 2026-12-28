@@ -1,6 +1,6 @@
 # Pasco after 7002daf · fixed intent across upgrades
 
-A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). Milestone 16 adds [physical plan admission](docs/plans.md). Milestone 17 adds [temporal monitors and recovery](docs/monitors.md) and an [offline Argo Rollouts pilot](docs/argo.md). The measurements from 7002daf and the original proposed work order below are historical.
+A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). Milestone 16 adds [physical plan admission](docs/plans.md). Milestone 17 adds [temporal monitors and recovery](docs/monitors.md) and an [offline Argo Rollouts pilot](docs/argo.md). Milestone 18 adds [bounded strategy search and measured adoption](docs/agency.md) with an [executable Lean pilot](proofs/AgencyPilot.lean). The measurements from 7002daf and the original proposed work order below are historical.
 
 ## Milestones
 

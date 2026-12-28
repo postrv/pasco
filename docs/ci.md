@@ -30,6 +30,15 @@ canary implementation against the fourth sensor and admit the proposed
 fast and slow strategies against their own copy of the monitor. These
 three files remain owner-controlled. The candidate compares 46,656
 six-tick controller and observation histories against Lean.
+
+With [strategy trials](agency.md) each checker keeps its own Slow
+incumbent, owner pin, training suite and holdout. It reads the proposed
+Four and Fast tables as regular blobs. Both must qualify on training.
+Fast must win and pass the holdout. The candidate compares 3,276 labeled
+histories and 131,040 gate outcomes with Lean. The separate CI workflow
+also runs the import-free Wasm search and checks both arms through PDP1
+on ten synthetic Argo runs. No proposed guest executes in the base job.
+
 The base check runs on a fresh runner. It reads only the fixed
 implementation and strategy paths from the proposed Git tree, rejecting symlinks,
 executables and blobs over 64 KiB. It builds and runs the approved checker

@@ -143,11 +143,8 @@ fn run(args: &[String]) -> Result<Report, TrialError> {
     let edges = trial.edges();
     let review = trial.finish(&text(opts.holdout)?)?;
     if let (Some(path), Some(source)) = (opts.output, review.recommended_source()) {
-        let mut target = Storage::open(Path::new(path), true)?;
-        if target.bytes().is_some() {
-            return Err(TrialError::Invalid("expected a new strategy path".into()));
-        }
-        target.save(source.as_bytes())?;
+        Storage::create_new(Path::new(path), source.as_bytes())
+            .map_err(|e| format!("cannot create new strategy file {path}: {e}"))?;
     }
     Ok(Report {
         pin: opts.pin,
@@ -202,6 +199,14 @@ fn metrics(m: Metrics) -> String {
         open_runs,
         safe_delay
     )
+}
+
+fn verdict(failures: &[&str]) -> String {
+    if failures.is_empty() {
+        "passed".into()
+    } else {
+        failures.join(", ")
+    }
 }
 
 fn reasons(failures: &[&str]) -> String {
@@ -294,12 +299,7 @@ impl Report {
                 Submission::Admitted {
                     metrics, failures, ..
                 } => {
-                    let _ = writeln!(
-                        s,
-                        "admitted  {}  {}",
-                        obj.cost(*metrics),
-                        failures.join(", ")
-                    );
+                    let _ = writeln!(s, "admitted  {}  {}", obj.cost(*metrics), verdict(failures));
                 }
             }
         }
@@ -317,7 +317,7 @@ impl Report {
                 obj.name(),
                 obj.cost(e.baseline),
                 obj.cost(e.candidate),
-                e.failures.join(", ")
+                verdict(&e.failures)
             );
         } else {
             s.push_str("No eligible training finalist.\n");

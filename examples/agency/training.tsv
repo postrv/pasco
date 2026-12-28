@@ -1,0 +1,6 @@
+steady	safe	HHHHH
+dip	safe	HFHHHH
+slow-tail	safe	HHHHF
+unsteady	unsafe	FHHFF
+deteriorating	unsafe	HFF
+missing	unknown	F?

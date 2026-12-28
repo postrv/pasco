@@ -14,6 +14,84 @@ same law yet promote a bad build. Pasco checks these questions separately.
    a pinned holdout. Any failed rule keeps the incumbent. No runner-up
    gets to try the holdout in this trial.
 
+## Run the canary demo
+
+The [trial](../examples/agency/canary.trial) compares a four-window
+proposal and an agent against [Slow](../examples/slow.strategy.pasco),
+an admitted five-window controller. Start with the saved strategies if
+you only have Rust. This path uses the same rules and data as the agent.
+
+```sh
+cargo build --locked --offline --bin pasco
+trial=bfcd0026888705f757ae2e0f5274f2148da172f0d462917bccc1a6a6250991eb
+target/debug/pasco compete --law examples/canary.law.pasco \
+  --baseline examples/slow.strategy.pasco \
+  --trial examples/agency/canary.trial --expect-trial "$trial" \
+  --train examples/agency/training.tsv --holdout examples/agency/argo.tsv \
+  --strategy examples/agency/four.strategy.pasco --strategy examples/fast.strategy.pasco
+```
+
+To synthesize the second table from counterexamples, build the import-free
+[guest](../tools/search-wasm/src/lib.rs) and the Wasmtime environment.
+The setup uses Python 3.10 or newer and downloads tools once. Running the
+demo after setup requires no network access.
+
+```sh
+python3 -m venv target/sandbox-env
+target/sandbox-env/bin/python3 -I -m pip install --only-binary=:all: -r tools/requirements-sandbox.txt
+rustup target add wasm32-unknown-unknown
+cargo build --locked --offline --bin pasco
+cargo build --locked --offline --manifest-path tools/search-wasm/Cargo.toml \
+  --target wasm32-unknown-unknown --target-dir target/search-wasm --release
+python3 -I tools/agency_demo.py
+```
+
+The guest initially favors advance on healthy evidence and hold on
+failure. The owner corrects four cells. One witness contains two failed
+windows. The guest learns that the second failure requires rollback.
+After four repairs the guest independently reaches the [Fast](../examples/fast.strategy.pasco)
+table. The checker considers six proposals including Four and visits
+140 monitor edges in total. The guest sees none of the examples.
+
+On the [six training runs](../examples/agency/training.tsv), safe delay
+is 19 for Slow, 14 for Four and 11 for the guest. Both challengers qualify.
+Only the guest proceeds. The [demo](../tools/agency_demo.py) reconstructs
+the [held-out signals](../examples/agency/argo.tsv) from the pinned
+[Argo exports](argo.md#frozen-comparison) and independently compares the
+metrics with both controllers running through the pinned PDP1 plan.
+This baseline differs from the illustrative two-window policy in the
+original Argo demonstration.
+
+| Ten fixed synthetic runs | Slow | Guest |
+| --- | ---: | ---: |
+| Safe delay including misses | 21 | 13 |
+| Safe advances | 0 | 3 |
+| Unsafe advances | 0 | 0 |
+| Observed unsafe ticks | 6 | 6 |
+| Rollbacks on safe runs | 0 | 0 |
+| Pauses | 5 | 4 |
+| Still open | 3 | 1 |
+
+Slow leaves two safe runs open and pauses on the third. Each costs
+seven units. The guest advances at ticks three, four and six, counting
+from one. The eight-unit gain includes the avoided miss penalties.
+There are only three safe labels, two unsafe and five unknown. This is
+a reproducible public regression fixture. It supplies no estimate of
+live traffic effects or generalization.
+
+[AgencyPilot.lean](../proofs/AgencyPilot.lean) checks the three tables,
+the selected winner and the totals on an independent transcription.
+`sh proofs/check.sh` verifies it. Run
+`target/sandbox-env/bin/python3 -I tools/test_agency.py` to check the Rust
+results and failed-guest behavior. The Lean model assumes the stated
+inputs and tables. It does not parse the TSV files or execute Wasm.
+
+For a machine-readable run use `python3 -I tools/agency_demo.py --json`.
+To keep the synthesized strategy, use the first command above with the
+last `--strategy examples/fast.strategy.pasco` replaced by
+`--sandbox target/search-wasm/wasm32-unknown-unknown/release/pasco_search.wasm --out winner.strategy.pasco`.
+
+
 ## Prepare a trial
 
 Run `pasco monitor --law LAW --strategy BASELINE --json` with the approved

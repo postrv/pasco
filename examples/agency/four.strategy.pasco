@@ -1,0 +1,33 @@
+// Propose promotion after four consecutive healthy windows.
+strategy Four {
+    state fresh {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state one {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state two {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state three {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state four {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state red {
+        healthy hold deadline pause
+        failed rollback
+        inconclusive pause
+    }
+}

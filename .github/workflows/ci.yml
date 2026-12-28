@@ -43,3 +43,4 @@ jobs:
           python3 -I tools/test_argo_shadow.py
           python3 -I tools/test_agents.py -v
           target/sandbox-env/bin/python3 -I tools/test_sandbox.py -v
+          target/sandbox-env/bin/python3 -I tools/test_agency.py -v
