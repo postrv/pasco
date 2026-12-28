@@ -1,0 +1,22 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRun",
+  "metadata": {"name": "synthetic-slow-recovery", "uid": "b17762fe-1382-5266-b7a3-754790961a56"},
+  "status": {
+    "startedAt": "2026-01-10T00:00:00Z",
+    "phase": "Successful",
+    "metricResults": [{
+      "name": "latency-ms",
+      "phase": "Successful",
+      "count": 6, "successful": 5, "failed": 1,
+      "measurements": [
+        {"startedAt": "2026-01-10T00:00:00Z", "phase": "Successful", "value": "[189,200,201,190]"},
+        {"startedAt": "2026-01-10T00:01:00Z", "phase": "Successful", "value": "[145,165,148,172]"},
+        {"startedAt": "2026-01-10T00:02:00Z", "phase": "Failed", "value": "[201,201,200,200]"},
+        {"startedAt": "2026-01-10T00:03:00Z", "phase": "Successful", "value": "[181,151,147,166]"},
+        {"startedAt": "2026-01-10T00:04:00Z", "phase": "Successful", "value": "[170,173,157,162]"},
+        {"startedAt": "2026-01-10T00:05:00Z", "phase": "Successful", "value": "[126,151,163,147]"}
+      ]
+    }]
+  }
+}

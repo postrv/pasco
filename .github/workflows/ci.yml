@@ -39,5 +39,7 @@ jobs:
           cargo build --locked --bin pasco --example search_proposer
           cargo build --locked --manifest-path tools/search-wasm/Cargo.toml --target wasm32-unknown-unknown --target-dir target/search-wasm --release
           python3 -I examples/test_cases.py
+          python3 -I tools/test_argo_input.py
+          python3 -I tools/test_argo_shadow.py
           python3 -I tools/test_agents.py -v
           target/sandbox-env/bin/python3 -I tools/test_sandbox.py -v

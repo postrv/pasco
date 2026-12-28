@@ -73,6 +73,9 @@ valid shape without executing a sensor. The command validates the entire
 input before printing. It uses a fresh in-memory replay and never posts,
 acknowledges or changes a rollout. Protect results like the sensor bit.
 
+For timestamped AnalysisRun files and a frozen comparison, try the
+[offline Argo replay](argo.md).
+
 ## Language and admission
 
 Use one service with exactly one emitted external bit. Its window policy

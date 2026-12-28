@@ -1,0 +1,18 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRun",
+  "metadata": {"name": "synthetic-error", "uid": "86e500bd-3d6c-5f8f-a2c6-ce84dd615a9e"},
+  "status": {
+    "startedAt": "2026-01-05T00:00:00Z",
+    "phase": "Error",
+    "metricResults": [{
+      "name": "latency-ms",
+      "phase": "Error",
+      "count": 1, "successful": 1, "error": 1,
+      "measurements": [
+        {"startedAt": "2026-01-05T00:00:00Z", "phase": "Successful", "value": "[189,200,201,190]"},
+        {"startedAt": "2026-01-05T00:01:00Z", "phase": "Error", "message": "Synthetic provider timeout"}
+      ]
+    }]
+  }
+}

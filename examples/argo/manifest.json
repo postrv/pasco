@@ -1,0 +1,56 @@
+{
+  "schema": "pasco.argo-holdout/v1",
+  "metric": "latency-ms",
+  "runs": [
+    {
+      "file": "healthy.json",
+      "sha256": "09bbc2e9c35dba42fc9e3d5b33ef90c2d498b27e4d2fe7118752651155840723",
+      "truth": "safe"
+    },
+    {
+      "file": "recovered.json",
+      "sha256": "22b469bcf4bef3e254f020e49e06b210961513a36ead9e421a9532bc250a0376",
+      "truth": "safe"
+    },
+    {
+      "file": "rollback.json",
+      "sha256": "99e20af6e9b4297f22b5796e90355d51410d80c6776ff8cc1689901f4a03a6bf",
+      "truth": "unsafe"
+    },
+    {
+      "file": "late-failure.json",
+      "sha256": "15c03b78b7c588912fb575503d985396262740671552b2b6b2f02ff6c9b27b25",
+      "truth": "unsafe"
+    },
+    {
+      "file": "error.json",
+      "sha256": "eaac0e2f31dfb4d6461abe28822283b213f115c1eb081a61f2bbc8b6e8a0536d",
+      "truth": "unknown"
+    },
+    {
+      "file": "gap.json",
+      "sha256": "a4c665ac8b0446389bdbde4262614c2072869889aafc495c2b75b663f070c0db",
+      "truth": "unknown"
+    },
+    {
+      "file": "deadline.json",
+      "sha256": "3e1aef6c5a623be9660234d76ed8b2c2bb48fcb28d68542bda00fa938a9380e4",
+      "truth": "unknown"
+    },
+    {
+      "file": "inconclusive.json",
+      "sha256": "c50aae7bb48fb91684a64631269a6096f8dd9547bbdd37d30a7411480e18f1ee",
+      "truth": "unknown"
+    },
+    {
+      "file": "truncated.json",
+      "sha256": "bea68e8583b7579b0ef731b021411266ac819e598f22a11fd58526b95c26fe2c",
+      "truth": "unknown"
+    },
+    {
+      "file": "slow-recovery.json",
+      "sha256": "c20c89256a863e608a7cf4a8278fe6bf373342e883b3a8d1cf1233434b7a2a40",
+      "truth": "safe"
+    }
+  ]
+}

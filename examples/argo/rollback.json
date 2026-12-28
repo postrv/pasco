@@ -1,0 +1,18 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRun",
+  "metadata": {"name": "synthetic-rollback", "uid": "3065e150-2ce9-5a27-8e80-41ffd14d2d1e"},
+  "status": {
+    "startedAt": "2026-01-03T00:00:00Z",
+    "phase": "Failed",
+    "metricResults": [{
+      "name": "latency-ms",
+      "phase": "Failed",
+      "count": 2, "failed": 2,
+      "measurements": [
+        {"startedAt": "2026-01-03T00:00:00Z", "phase": "Failed", "value": "[201,179,190,201]"},
+        {"startedAt": "2026-01-03T00:01:00Z", "phase": "Failed", "value": "[241,208,199,226]"}
+      ]
+    }]
+  }
+}

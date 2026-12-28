@@ -1,0 +1,18 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRun",
+  "metadata": {"name": "synthetic-truncated", "uid": "d82ebcbd-1dd7-55f0-a845-21ad97bf9926"},
+  "status": {
+    "startedAt": "2026-01-09T00:00:00Z",
+    "phase": "Running",
+    "metricResults": [{
+      "name": "latency-ms",
+      "phase": "Running",
+      "count": 2, "successful": 1, "failed": 1,
+      "measurements": [
+        {"startedAt": "2026-01-09T00:00:00Z", "phase": "Successful", "value": "[189,200,201,190]"},
+        {"startedAt": "2026-01-09T00:01:00Z", "phase": "Failed", "value": "[241,208,199,226]"}
+      ]
+    }]
+  }
+}

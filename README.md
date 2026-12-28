@@ -60,6 +60,18 @@ breach. The proposed change would raise a false alarm.
 | Replay a canary and check whether a strategy can inherit a failure | [Temporal contracts](docs/monitors.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
+## Would a rollout advance too early?
+
+```sh
+cargo build --locked --offline --bin pasco
+python3 -I tools/argo_shadow.py --run examples/argo/late-failure.json
+```
+
+The simulated baseline promotes after two healthy minutes. Pasco holds.
+The next two windows fail, so Pasco proposes rollback. Try the full
+[offline Argo Rollouts demo](docs/argo.md) to see what waiting costs.
+The playbacks are synthetic and never change cluster state.
+
 ## A farm graph in 21 lines
 
 Here is the complete [`examples/farm.pasco`](examples/farm.pasco) contract for weighing 16 sheep:

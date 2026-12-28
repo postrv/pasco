@@ -1,0 +1,2 @@
+# Holdout hashes cover the exact exported bytes on every platform.
+*.json text eol=lf

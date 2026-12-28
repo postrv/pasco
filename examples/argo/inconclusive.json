@@ -1,0 +1,18 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "AnalysisRun",
+  "metadata": {"name": "synthetic-inconclusive", "uid": "ee1a04cb-06fe-5b09-a925-3dda08267311"},
+  "status": {
+    "startedAt": "2026-01-08T00:00:00Z",
+    "phase": "Inconclusive",
+    "metricResults": [{
+      "name": "latency-ms",
+      "phase": "Inconclusive",
+      "count": 2, "successful": 1, "inconclusive": 1,
+      "measurements": [
+        {"startedAt": "2026-01-08T00:00:00Z", "phase": "Successful", "value": "[189,200,201,190]"},
+        {"startedAt": "2026-01-08T00:01:00Z", "phase": "Inconclusive"}
+      ]
+    }]
+  }
+}
