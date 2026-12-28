@@ -113,7 +113,7 @@ files. Continue in the same shell with the Lean toolchain installed.
 sh proofs/check.sh "$work/tolerance.pdc" "$work/pass.pdc"
 ```
 
-Each PDC1 file describes a normalized Boolean problem over a fixed
+Each [PDC1 or PDC2 file](lean.md) describes a normalized Boolean problem over a fixed
 scalar width and batch size. The rule file covers one predicate. The
 service file covers the actual ordered outputs and recipient views.
 Lean independently checks agreement and disclosure for those formulas.

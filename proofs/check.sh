@@ -1,5 +1,5 @@
 #!/bin/sh
-# Type-check every proof using local sources, then replay PDC1 evidence.
+# Type-check every proof using local sources, then replay PDC1 or PDC2 evidence.
 # No checkout-supplied .olean files or project Lake commands are used.
 set -eu
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

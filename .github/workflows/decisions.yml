@@ -86,6 +86,10 @@ jobs:
               --out "$work/$gate.pdc"
             certs+=("$work/$gate.pdc")
           done
+          if [[ $CHECKER == candidate ]]; then
+            python3 -I tools/baseline/scale.py target/debug/pasco --check "$work/scale"
+            certs+=("$work/scale/"*.pdc)
+          fi
           sh proofs/check.sh "${certs[@]}"
       - name: Compare the Lean rank model with native decisions and graph backends
         if: matrix.checker == 'candidate'

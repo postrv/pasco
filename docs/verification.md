@@ -46,7 +46,7 @@ PASCO_FUZZ_SEED=20261225 PASCO_FUZZ_ROUNDS=10000 cargo test --locked --test stru
 ## Independent decision replay
 
 With Elan and Lean 4.10.0 installed, type-check the proofs and run the
-binary decoder, disclosure and budget tests. Pass PDC1 paths to check
+binary decoder, disclosure and budget tests. Pass PDC1 or PDC2 paths to check
 specific certificates as described in [Lean replay](lean.md). The separate
 rank test compares the Lean model with both Rust decision plans and the
 legacy Rust, scalar Wasm and SIMD Wasm graphs on 404 synthetic windows. It also requires Node.js.

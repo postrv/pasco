@@ -111,27 +111,6 @@ def Preserves (M n : Nat) (d : Domain) : Prop :=
     (row d (windowCounts xs)).view = (row d (windowCounts ys)).view →
     (row d (windowCounts xs)).plan = (row d (windowCounts ys)).plan)
 
-private theorem checkRows_complete (t : Table) (rows : List Row)
-    (consistent : ∀ r ∈ rows, t.lookup r.view = none ∨ t.lookup r.view = some r.plan)
-    (agrees : ∀ r ∈ rows, r.law = r.plan)
-    (factors : ∀ r ∈ rows, ∀ s ∈ rows, r.view = s.view → r.plan = s.plan) :
-    checkRows t rows = true := by
-  induction rows generalizing t with
-  | nil => rfl
-  | cons r rs ih =>
-    rw [List.forall_mem_cons] at agrees consistent factors
-    rw [checkRows, if_pos (And.intro agrees.1 consistent.1)]
-    apply ih _ _ agrees.2
-    · intro s hs u hu
-      exact factors.2 s hs u (List.mem_cons_of_mem _ hu)
-    · intro s hs
-      by_cases key : s.view = r.view
-      · right
-        have eq := factors.1 s (List.mem_cons_of_mem _ hs) key.symm
-        rw [key, Table.lookup_put, eq]
-      · rw [Table.lookup_other _ _ _ _ key]
-        exact consistent.2 _ hs
-
 /-- Up to the explicit byte and work limits at the decoder boundary, the
     decision procedure is exact for the whole normalized Boolean language. -/
 theorem checkDomain_iff {M n : Nat} {atoms : List Atom} {d : Domain}

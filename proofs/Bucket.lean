@@ -1,5 +1,5 @@
 /-
-  Finite unsigned windows and the decision language used by PDC1.
+  Finite unsigned windows and the decision language used by PDC1 and PDC2.
   A count for threshold t is a suffix sum of the bucket histogram.
   Arithmetic on indices and the successor of a threshold is widened.
 -/
@@ -26,7 +26,7 @@ inductive Expr
   | inv (arg : Expr)
   | conj (lhs rhs : Expr)
   | disj (lhs rhs : Expr)
-  deriving Repr
+  deriving DecidableEq, Repr
 
 def eval (v : Valuation) : Expr → Bool
   | .lit b => b

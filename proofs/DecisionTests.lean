@@ -27,6 +27,10 @@ import Witness
 #guard_msgs in
 #print axioms PDC.replay_sound
 
+/-- info: 'PDC.checkWithLimit_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms PDC.checkWithLimit_sound
+
 namespace Tests
 
 open PDC
@@ -57,6 +61,52 @@ private def malformed (name : String) (bytes : ByteArray) : IO Unit := do
   let .invalid _ := replay bytes | throw (IO.userError s!"accepted malformed {name}")
 
 private def one (expr : Bytes) := encode [expr] [(expr, expr)]
+
+private def v2 (bytes : ByteArray) : ByteArray := bytes.set! 3 50
+
+private def exactBudget (name : String) (bytes : ByteArray) (limit : Nat) : IO Unit := do
+  let .ok c := decode bytes | throw (IO.userError s!"{name} failed to decode")
+  unless checkWithLimit c limit = .accepted ∧ checkWithLimit c (limit - 1) = .exhausted do
+    throw (IO.userError s!"{name} budget differs from {limit}")
+
+private def conjunction (atoms : List Bytes) : Bytes :=
+  frame (atoms.take 1 ++ (atoms.drop 1).bind (fun a => [a, [3]]))
+
+private def testV2 : IO Unit := do
+  let independent := (List.range 15).map fun i => atom (100 + 10*i) (20-i)
+  let allTests := conjunction independent
+  let projected := v2 (one allTests)
+  expect "independent projection" projected .accepted
+  exactBudget "projection" projected 780
+  expect "same formula, legacy schedule" (one allTests) .exhausted
+  expect "composed projections"
+    (v2 (encode (independent.map fun a => frame [a]) [(allTests, allTests)])) .accepted
+  let first := frame [atom 100 20]
+  -- All-false followed by only the first atom true reveals the excess
+  -- disclosure, even though a complete independent table would not fit.
+  expect "equal outputs with hidden bit"
+    (v2 (encode [allTests] [(first, first)])) .rejected
+  expect "different output on approved inputs"
+    (v2 (encode [allTests] [(allTests, first)])) .rejected
+  expect "equivalent permutation but insufficient work"
+    (v2 (encode [allTests] [(allTests, conjunction independent.reverse)])) .exhausted
+  let nested := conjunction ((List.range 15).map fun i => atom (100 + 10*i) 6)
+  let high := frame [atom 240 6]
+  let pruned := v2 (encode [nested] [(nested, high)])
+  expect "nested implication" pruned .accepted
+  -- 386 bytes, 225 implications, 1 slot, 16 rows of 75 units.
+  exactBudget "pruned" pruned 1812
+  expect "nested wrong cutoff"
+    (v2 (encode [nested] [(nested, frame [atom 230 6])])) .rejected
+  let n := (List.range 17).map fun i => atom (i+1) (17-i)
+  malformed "v2 atom cap" (v2 (one (conjunction n)))
+  malformed "v2 trailing byte" (projected.push 0)
+  for i in [:projected.size] do malformed s!"v2 prefix {i}" (projected.extract 0 i)
+  let terms := [atom 100 20, atom 110 19, [4], [2], [1], [3]]
+  let gate := frame terms
+  let views := [frame [atom 100 20, atom 110 19, [4]]]
+  let composed := v2 (encode views [(gate, gate)])
+  exactBudget "compound view" composed (composed.size + 5)
 
 def run : IO Unit := do
   let a := atom 201 6
@@ -100,7 +150,7 @@ def run : IO Unit := do
   malformed "invalid bits" (same.set! 4 24)
   malformed "empty batch" (same.set! 5 0)
   malformed "batch cap" (same.set! 6 16)
-  malformed "wrong magic" (same.set! 3 50)
+  malformed "wrong magic" (same.set! 3 51)
   malformed "trailing data" (same.push 0)
   malformed "oversize" (ByteArray.mk (Array.mkArray (maxBytes + 1) 0))
   for i in [:same.size] do malformed s!"prefix {i}" (same.extract 0 i)
@@ -108,7 +158,8 @@ def run : IO Unit := do
   malformed "atom cap" (encode views [(p,p)])
   expect "assignment cap" (encode (views.take 16) [(views.head!, views.head!)]) .exhausted
   expect "evaluation cap" (encode (views.take 14) [(views.head!, views.head!)]) .exhausted
-  IO.println "PDC1 mutation, budget, semantic and disclosure checks passed."
+  testV2
+  IO.println "PDC1/PDC2 mutation, budget, semantic and disclosure checks passed."
 
 end Tests
 

@@ -109,6 +109,21 @@ fn compare_with_exhaustive_small_domain() {
             });
             let r = review(&law("u16", fa), &format!("implement flag = {fb}"));
             assert_eq!(r.code, if equivalent { 0 } else { 2 }, "{fa}, {fb} {r:?}");
+            // Force the same comparison through PDC2 by adding a separate
+            // domain covering all nine nontrivial tests for this batch.
+            let views = (1..=3)
+                .flat_map(|t| (1..=3).map(move |k| format!("CountAtLeast(batch,{t}) >= {k}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let expanded = law("u16", fa).replace(
+                "domain release",
+                &format!("domain audit {{ observe {views}; quota 0 }} domain release"),
+            );
+            let v2 = review(&expanded, &format!("implement flag = {fb}"));
+            assert_eq!(r.code, v2.code, "{fa}, {fb} {v2:?}");
+            if let Some(ref x) = v2.witness {
+                assert_ne!(eval(&compiled[a], x), eval(&compiled[b], x));
+            }
             if let Some(ref x) = r.witness {
                 assert_ne!(eval(&compiled[a], x), eval(&compiled[b], x));
                 if let Some(y) = r.second_witness {
@@ -266,13 +281,13 @@ fn whole_file_review_protects_the_grant_and_split_review_checks_the_algorithm() 
 }
 
 #[test]
-fn budget_and_atom_bounds_block_even_true_tautologies() {
+fn nested_tautologies_prune_impossible_rows_but_respect_the_atom_bound() {
     let base = law("u64", "true")
         .replace("3000", "10000")
         .replace("4000", "256000");
-    // 15 * 2^14 fits with the additional row and byte charges.
-    // 16 * 2^15 exceeds the entire allowance even before those charges.
-    for (n, code) in [(14, 0), (15, 4), (17, 4)] {
+    // The maximum crosses these ordered thresholds in only n+1 ways.
+    // PDC2 can explore all of them, including at the 16-atom boundary.
+    for (n, code) in [(14, 0), (15, 0), (16, 0), (17, 4)] {
         let conditions = (1..=n)
             .map(|i| format!("Max(batch) >= {i}"))
             .collect::<Vec<_>>()

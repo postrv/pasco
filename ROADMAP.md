@@ -1,6 +1,6 @@
 # Pasco after 7002daf · fixed intent across upgrades
 
-A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. The baseline measurements below are historical. Timings below describe a suggested work order.
+A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). The baseline measurements below are historical. Timings below describe a suggested work order.
 
 ## Milestones
 
@@ -42,6 +42,17 @@ Each fixture uses 100 u32 millisecond values. The law conjoins rank thresholds. 
 | 15 | unknown, 255,994 | unknown, 255,994 |
 
 The [checker](https://github.com/postrv/pasco/blob/7002daf/src/decision/checker.rs#L127) charges for assignments before excluding impossible ones. With 15 nested tests only 16 of 32,768 rows can occur. Exhausting the 256,000 budget correctly leaves the answer open. A separate 16-atom limit still applies.
+
+### Recheck with milestone 15
+
+Both 15-clause fixtures now use 780 verifier units. The 16-clause fixtures use 847. The independent and nested 17-atom fixtures both return unknown. The scale check also forces the fallback by reducing the entire nested gate to its strongest clause, and checks that emitting a hidden constituent still fails.
+
+```sh
+cargo build --locked --offline --bin pasco
+work=$(mktemp -d)
+python3 -I tools/baseline/scale.py target/debug/pasco --check "$work/scale"
+sh proofs/check.sh "$work"/scale/*.pdc
+```
 
 ### Where independent checking ends
 

@@ -38,8 +38,12 @@ deployed revision needs a separate live admission check. The logs retain
 the JSON report, including any synthetic counterexample. A failed command
 or malformed report stops review.
 
-Each check generates five fresh PDC1 certificates and checks them with
-[Lean](lean.md). To repeat the candidate checks locally, follow the
+Both checks verify five fresh PDC1 certificates with [Lean](lean.md).
+The candidate also runs the [scale fixtures](../tools/baseline/scale.py)
+and replays all 21 successful proofs, including a 16-clause implication
+with different normalized formulas. Both 17-atom fixtures must stop at the
+cap. A hidden constituent in each 15-clause family must produce a pair of
+synthetic windows. To repeat the candidate checks locally, follow the
 [split review](decisions.md), [certificate replay](lean.md) and
 [quality theory](theories.md) commands. Export each quality theory with
 `--cert` and pass both files to the replay script alongside the three

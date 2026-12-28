@@ -1,6 +1,6 @@
 # Independent decision checking in Lean
 
-The decision checker consumes the same **PDC1 bytes** that the Rust
+The decision checker consumes the same **PDC1 or PDC2 bytes** that the Rust
 decision verifier exports. Its job is to check two claims for every
 declared recipient, across all fixed-width windows of the declared unsigned
 scalar type.
@@ -61,6 +61,9 @@ different thresholds are suffix sums of the same bucket histogram.
   count. The checker groups output vectors by authorized vectors using a
   binary trie. `checkDomain_sound` constructs the factorization through that
   trie, and `partition_refinement` derives the two-window guarantee.
+  `compositional_sound` shows why whole-view projection proves the same
+  claim without enumerating rows. `explore_mem` proves that pruning cannot
+  omit a real window from a completed fallback search.
 - [Witness.lean](../proofs/Witness.lean) proves that each feasible assignment
   on in-bounds atoms has a concrete machine-integer witness. Place the
   largest required lower bound at each sorted position. The fallback value
@@ -81,13 +84,13 @@ different thresholds are suffix sums of the same bucket histogram.
 
 ## Wire format
 
-Integers are unsigned and little endian. PDC1 contains public normalized
+Integers are unsigned and little endian. Both versions contain public normalized
 expressions. No private readings, destination handles or execution keys
-occur in it.
+occur in either format.
 
 | Field in order | Encoding |
 | --- | --- |
-| Magic | Four ASCII bytes `PDC1` |
+| Magic | Four ASCII bytes `PDC1` or `PDC2` |
 | Scalar width | u8, one of 16, 32, 64 |
 | Batch width | u16, 1 through 4,096 |
 | Domain count | u8, 1 through 16 |
@@ -103,12 +106,43 @@ and within the corresponding scalar and batch limits. Fold constants
 before encoding. The final stack must contain exactly one result. The
 checker rejects trailing bytes.
 
-The reader caps a file at 65,536 bytes. The checker permits at most 16
-distinct atoms. For `k` atoms, the charge is one unit per input byte,
-`(1 + k) × 2^k` units for assignments, then one unit per instruction and
-domain for every feasible row. Lean caps total work at 256,000 units.
-The bound is exponential in the atom count. Resource exhaustion cannot
-establish a theorem about a candidate.
+## Verification schedules
+
+Both readers cap a file at 65,536 bytes and admit at most 16 distinct
+atoms. Each proof has at most 256,000 units. Lean's `checkWithLimit`
+also accepts a tighter allowance for a decoded certificate. Write `k`
+for the atom count, `B` for the encoded byte length, `S` for the output
+count and `E` for total instructions across all expressions plus the
+number of domains.
+
+- **PDC1** pays `B + (1 + k) × 2^k`, plus `E` per feasible row. This
+  preserves the original full-table schedule. Rust emits PDC1 for fewer
+  than eight atoms and reproduces it exactly on old history records.
+- **PDC2** pays `B + k² + S` for decoding and matching expressions,
+  the implication matrix and one projection check per slot. If every
+  normalized law equals its corresponding plan and every output is
+  constructed from whole authorized views, constants and Boolean
+  operators, the proof is complete. For example, observing `A && B`
+  authorizes `!(A && B)`. Extracting `A` alone needs a separate argument.
+- Otherwise PDC2 also pays `k + E` for each feasible row. It explores
+  atoms in descending lexicographic order of threshold and required
+  count, visiting false before true and pruning inconsistent prefixes.
+  Each path has at most `k` choices. An unfinished search can produce a
+  counterexample. Acceptance always requires complete coverage.
+
+Rust selects PDC2 at eight through sixteen atoms. In this range
+`k² + S ≤ 2^k`. Even if every assignment is feasible, a successful
+PDC2 proof fits the allowance of its PDC1 counterpart. Both schedules
+use the same expression encoding. Their version bytes distinguish
+the work accounting used for each [history record](decision-history.md).
+
+The [scale tests](../tests/decision_scale.rs) and
+[Lean fixtures](../proofs/DecisionTests.lean) check exact boundaries.
+A conjunction of fifteen rank predicates rewritten as equivalent counts
+pays 780 units for a direct projection. Fifteen nested thresholds
+rewritten to the highest alone pay 1,812 units for all sixteen feasible
+rows. A permutation of fifteen independent clauses can still exhaust the
+budget. In that case the answer is `unknown`.
 
 ## Trust boundary
 
@@ -118,7 +152,7 @@ candidate. A certificate supplied in isolation could state a different
 law or name different authorized views.
 
 The Lean check covers the normalized semantic statement. The source parser,
-translation into PDC1, syntactic policy comparison, tighter owner budgets,
+translation into PDC, syntactic policy comparison, tighter owner budgets,
 cost model, compiled evaluation, physical sink bindings, deduplication and
 window scheduling remain separate responsibilities. Lean does not replay
 the surrounding decision history or legacy PGR1 and PLB1 graph archives.

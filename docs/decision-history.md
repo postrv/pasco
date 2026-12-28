@@ -139,12 +139,15 @@ and counts are unsigned little endian. All digests are 32-byte SHA-256.
 
 Action 0 is the unique initial anchor. Its parent is all zeroes and its
 source is empty. Action 1 is an accepted upgrade. Both carry normalized
-[PDC1 evidence](lean.md). Action 2 restores the anchor with empty source
+[PDC1 or PDC2 evidence](lean.md). Action 2 restores the anchor with empty source
 and evidence. Each record digest covers `Pasco decision record v2` followed
 by a zero byte, the contract ID and the record up to its digest.
 
 Opening a history compiles the trusted source, redoes admission and
-regenerates every record for byte comparison. The host rejects trailing
+regenerates every record for byte comparison. Each record's certificate
+version selects its [verification schedule](lean.md#verification-schedules).
+A legacy archive can be extended with PDC2 upgrades. Existing head
+digests and historical charges remain unchanged. The host rejects trailing
 data, an inconsistent cost or proof, over 128 records, over
 1,066,310 bytes, or over 2,000,000 units of cumulative upgrade verification.
 An upgrade must leave room for a rollback. Use a trusted local directory

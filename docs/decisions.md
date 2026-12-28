@@ -153,8 +153,11 @@ integer for intermediate thresholds, so even a strict comparison against
 the maximum `u64` value reduces correctly. A rank at index `i` reaches
 `t` exactly when at least `N - i` readings do.
 
-The [checker](../src/decision/checker.rs) enumerates truth assignments to
-distinct tests. A true test forces all tests with both a lower or equal
+The [checker](../src/decision/checker.rs) can prove a large comparison
+directly when the normalized decisions match and each result combines
+only constants and whole authorized views for its recipient. Otherwise
+it explores truth assignments to the distinct tests. A true test forces
+all tests with both a lower or equal
 threshold and a lower or equal required count. Assignments respecting
 those implications have concrete witnesses. For each true test raise the
 largest `k` positions to at least `t`. This accounts for correlations
@@ -194,10 +197,10 @@ The parser permits 64 named predicates, 16 domains, 64 total authorized
 views, 64 emitted slots, 32 parser nesting levels and 128 operations per
 expanded or normalized expression.
 
-The `verify` cap is at most 256,000 units. A proof pays one per encoded
-certificate byte, then one plus the number of distinct tests per truth
-assignment. Each feasible assignment also pays one per domain and one
-per normalized instruction across views, laws and implementations.
+The `verify` cap is at most 256,000 units. Each proof pays one per
+certificate byte. PDC1 charges for all truth assignments. At eight or
+more distinct tests, PDC2 charges for compositional checks and explores
+only feasible rows when needed. See the [exact schedules](lean.md#verification-schedules).
 The candidate report shows the comparison cost. Validation of the owner
 and the combined theory checks each have their own allowance. Proof
 problems above 16 distinct tests or 64 KiB of certificate data, or checks

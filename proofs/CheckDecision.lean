@@ -17,7 +17,7 @@ private def readBounded (path : System.FilePath) : IO ByteArray :=
 private def replayFile (path : String) : IO UInt32 := do
   match replay (← readBounded path) with
   | .accepted => IO.println s!"{path}   agreement and disclosure verified"; return 0
-  | .invalid reason => IO.eprintln s!"{path}   invalid PDC1 ({reason})"; return 1
+  | .invalid reason => IO.eprintln s!"{path}   invalid PDC ({reason})"; return 1
   | .rejected => IO.eprintln s!"{path}   decision mismatch or excess disclosure"; return 2
   | .exhausted => IO.eprintln s!"{path}   verification budget exceeded"; return 4
 

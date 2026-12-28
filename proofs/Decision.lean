@@ -20,6 +20,7 @@ structure Domain where
   views : List Expr
   laws : List Expr
   plans : List Expr
+  deriving DecidableEq
 
 structure Row where
   view : Bits
@@ -195,6 +196,27 @@ theorem checkRows_sound (rows : List Row) (t : Table) (ok : checkRows t rows = t
       exact fun k v h => ext k v (Table.put_extends _ _ _ valid.2 k v h)
     · contradiction
 
+theorem checkRows_complete (t : Table) (rows : List Row)
+    (consistent : ∀ r ∈ rows, t.lookup r.view = none ∨ t.lookup r.view = some r.plan)
+    (agrees : ∀ r ∈ rows, r.law = r.plan)
+    (factors : ∀ r ∈ rows, ∀ s ∈ rows, r.view = s.view → r.plan = s.plan) :
+    checkRows t rows = true := by
+  induction rows generalizing t with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [List.forall_mem_cons] at agrees consistent factors
+    rw [checkRows, if_pos (And.intro agrees.1 consistent.1)]
+    apply ih _ _ agrees.2
+    · intro s hs u hu
+      exact factors.2 s hs u (List.mem_cons_of_mem _ hu)
+    · intro s hs
+      by_cases key : s.view = r.view
+      · right
+        have eq := factors.1 s (List.mem_cons_of_mem _ hs) key.symm
+        rw [key, Table.lookup_put, eq]
+      · rw [Table.lookup_other _ _ _ _ key]
+        exact consistent.2 _ hs
+
 def checkDomain (atoms : List Atom) (d : Domain) : Bool :=
   covers atoms d &&
     checkRows .empty ((assignments atoms).map (fun p => row d (asValues p)))
@@ -222,6 +244,133 @@ theorem partition_refinement (atoms : List Atom) (d : Domain)
   have eq := (valid xs).2
   rw [same] at eq
   exact Option.some.inj (eq.symm.trans (valid ys).2)
+
+/-- A program over the result bits of the approved views is safe to reveal.
+    Observing a compound expression does not authorize its subexpressions. -/
+def projected (views : List Expr) : Expr → Bool
+  | .lit _ => true
+  | .atom a => decide (Expr.atom a ∈ views)
+  | .inv p => decide (Expr.inv p ∈ views) || projected views p
+  | .conj p q => decide (Expr.conj p q ∈ views) || (projected views p && projected views q)
+  | .disj p q => decide (Expr.disj p q ∈ views) || (projected views p && projected views q)
+
+private theorem viewed_eq (v w : Valuation) (views : List Expr)
+    (same : views.map (eval v) = views.map (eval w)) (e : Expr) (h : e ∈ views) :
+    eval v e = eval w e := by
+  induction views with
+  | nil => contradiction
+  | cons f rest ih =>
+    simp only [List.map_cons, List.cons.injEq] at same
+    rcases List.mem_cons.mp h with rfl | tail
+    · exact same.1
+    · exact ih same.2 tail
+
+theorem projected_sound (v w : Valuation) (views : List Expr)
+    (same : views.map (eval v) = views.map (eval w)) (e : Expr)
+    (h : projected views e = true) : eval v e = eval w e := by
+  induction e with
+  | lit b => rfl
+  | atom a => exact viewed_eq v w views same _ (of_decide_eq_true h)
+  | inv e ih =>
+    simp only [projected, Bool.or_eq_true, decide_eq_true_eq] at h
+    rcases h with seen | sub
+    · exact viewed_eq v w views same _ seen
+    · simp [eval, ih sub]
+  | conj e f ih jh | disj e f ih jh =>
+    simp only [projected, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+    rcases h with seen | ⟨left,right⟩
+    · exact viewed_eq v w views same _ seen
+    · simp [eval, ih left, jh right]
+
+def compositional (d : Domain) : Bool :=
+  decide (d.laws = d.plans) && d.plans.all (projected d.views)
+
+/-- Projection and equality imply success of the original exhaustive
+    procedure. The implication is a proof, so it builds no table at runtime. -/
+theorem compositional_sound (atoms : List Atom) (d : Domain) (cover : covers atoms d = true)
+    (ok : compositional d = true) : checkDomain atoms d = true := by
+  simp only [compositional, Bool.and_eq_true, decide_eq_true_eq] at ok
+  rw [checkDomain, cover, Bool.true_and]
+  apply checkRows_complete
+  · intro r _
+    left
+    have empty (key : Bits) : Table.lookup .empty key = none := by
+      induction key with
+      | nil => rfl
+      | cons _ _ ih => exact ih
+    exact empty _
+  · intro r hr
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hr
+    simp [row, ok.1]
+  · intro r hr s hs same
+    obtain ⟨p, _, rfl⟩ := List.mem_map.mp hr
+    obtain ⟨q, _, rfl⟩ := List.mem_map.mp hs
+    exact List.map_congr_left fun e he => projected_sound (asValues p) (asValues q)
+      d.views same e (List.all_eq_true.mp ok.2 e he)
+
+/-- Only visit prefixes with no true atom forcing a false one. Every
+    consistent prefix extends to a leaf by closing its positive set under
+    implication. The row allowance therefore bounds internal work as well.
+    An unfinished search can refute a proposal, never accept it. -/
+structure Search where
+  rows : List (List Atom)
+  left : Nat
+  complete : Bool
+
+def explore (pos neg : List Atom) (fuel : Nat) : List Atom → Search
+  | [] => if fuel = 0 then ⟨[], 0, false⟩ else ⟨[pos], fuel - 1, true⟩
+  | a :: rest =>
+    if fuel = 0 then ⟨[], 0, false⟩ else
+    let lo : Search := if pos.any (fun b => decide (Implies b a)) then ⟨[], fuel, true⟩
+                       else explore pos (a :: neg) fuel rest
+    let hi : Search := if neg.any (fun b => decide (Implies a b)) then ⟨[], lo.left, true⟩
+                       else explore (pos ++ [a]) neg lo.left rest
+    ⟨lo.rows ++ hi.rows, hi.left, lo.complete && hi.complete⟩
+
+/-- Every real window survives all the prefix pruning checks, independently
+    of the order in which atoms are visited. -/
+theorem explore_mem {M : Nat} (xs : Window M) (atoms pos neg : List Atom) (fuel : Nat)
+    (hp : ∀ a ∈ pos, windowCounts xs a = true)
+    (hn : ∀ a ∈ neg, windowCounts xs a = false)
+    (done : (explore pos neg fuel atoms).complete = true) :
+    pos ++ atoms.filter (windowCounts xs) ∈ (explore pos neg fuel atoms).rows := by
+  induction atoms generalizing pos neg fuel with
+  | nil =>
+    by_cases h : fuel = 0
+    · simp [explore, h] at done
+    · simp [explore, h]
+  | cons a rest ih =>
+    by_cases h : fuel = 0
+    · simp [explore, h] at done
+    simp only [explore, if_neg h, Bool.and_eq_true] at done
+    rw [explore, if_neg h, List.filter_cons]
+    apply List.mem_append.mpr
+    cases ha : windowCounts xs a with
+    | false =>
+      have lo : pos.any (fun b => decide (Implies b a)) = false := by
+        rw [Bool.eq_false_iff, ne_eq, List.any_eq_true]
+        rintro ⟨b, hb, imp⟩
+        have := atom_implication xs b a (of_decide_eq_true imp) (hp b hb)
+        rw [ha] at this; contradiction
+      left
+      simp only [lo, Bool.false_eq_true, if_false] at done ⊢
+      exact ih pos (a :: neg) fuel hp (List.forall_mem_cons.mpr ⟨ha, hn⟩) done.1
+    | true =>
+      have hi : neg.any (fun b => decide (Implies a b)) = false := by
+        rw [Bool.eq_false_iff, ne_eq, List.any_eq_true]
+        rintro ⟨b, hb, imp⟩
+        have := atom_implication xs a b (of_decide_eq_true imp) ha
+        rw [hn b hb] at this
+        contradiction
+      right
+      simp only [hi, Bool.false_eq_true, if_false, if_true] at done ⊢
+      have ext : ∀ b ∈ pos ++ [a], windowCounts xs b = true := by
+        intro b hb
+        rcases List.mem_append.mp hb with hb | hb
+        · exact hp b hb
+        · simp only [List.mem_singleton] at hb
+          rwa [hb]
+      simpa only [List.append_assoc, List.singleton_append] using ih _ neg _ ext hn done.2
 
 #print axioms checkDomain_sound
 #print axioms partition_refinement

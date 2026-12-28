@@ -9,6 +9,73 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) type Verdict<T> = Result<T, Box<Report>>;
 type Formula = Vec<Term>;
 
+/// Preserve the exact accounting and bytes of PDC1 records during replay.
+/// An archive can mix versions after an existing history is extended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Schedule {
+    Current,
+    Legacy,
+}
+
+/// Whether each result bit is obtained by applying Boolean operators to
+/// *whole* authorized views. A view of (A && B) does not grant either A
+/// or B. Postfix subtrees are contiguous, so matching needs no AST copies.
+fn projected(views: &[Formula], terms: &[Term]) -> bool {
+    let mut stack = Vec::with_capacity(terms.len());
+    for (end, term) in terms.iter().enumerate() {
+        let (start, composed) = match term {
+            Term::Const(_) => (end, true),
+            Term::Hit(_) => (end, false),
+            Term::Not => {
+                let Some(arg) = stack.pop() else { return false };
+                arg
+            }
+            Term::And | Term::Or => {
+                let (Some((_, right)), Some((start, left))) = (stack.pop(), stack.pop()) else {
+                    return false;
+                };
+                (start, left && right)
+            }
+        };
+        let allowed = composed
+            || terms
+                .get(start..=end)
+                .is_some_and(|sub| views.iter().any(|v| v == sub));
+        stack.push((start, allowed));
+    }
+    stack == [(0, true)]
+}
+
+/// At most one suspended sibling per level. Atom order is increasing
+/// (threshold, needed), so an atom only forces bits at or below its own
+/// position. Branch high to low, skipping the false branch of each forced
+/// bit. Implication is transitive, so a single union closes the true branch.
+struct Feasible<'a> {
+    demands: &'a [u32],
+    pending: Vec<(usize, u32)>,
+}
+
+impl<'a> Feasible<'a> {
+    fn new(demands: &'a [u32]) -> Self {
+        let mut pending = Vec::with_capacity(demands.len() + 1);
+        pending.push((demands.len(), 0));
+        Self { demands, pending }
+    }
+}
+
+impl Iterator for Feasible<'_> {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        let (depth, mask) = self.pending.pop()?;
+        for (i, demand) in self.demands.iter().take(depth).enumerate().rev() {
+            if mask & (1 << i) == 0 {
+                self.pending.push((i, mask | demand));
+            }
+        }
+        Some(mask)
+    }
+}
+
 pub(super) struct Problem {
     scalar: Scalar,
     width: usize,
@@ -61,8 +128,14 @@ impl Problem {
         buf
     }
 
-    fn check(&self, report: &mut Report, limit: usize, compare: bool) -> Verdict<Vec<u8>> {
-        let bytes = self.encode();
+    fn check(
+        &self,
+        report: &mut Report,
+        limit: usize,
+        compare: bool,
+        schedule: Schedule,
+    ) -> Verdict<Vec<u8>> {
+        let mut bytes = self.encode();
         if bytes.len() > 65536 {
             return Err(unknown(report, "Decision certificate exceeds 64 KiB."));
         }
@@ -91,6 +164,28 @@ impl Problem {
         }
         if atoms.len() > 16 {
             return Err(unknown(report, "More than 16 distinct count tests."));
+        }
+        // Use the existing byte and row charges for small proofs and all
+        // old records. With k >= 8 and at most 64 output slots, k² + slots
+        // never exceeds 2^k. Even a full PDC2 search therefore costs at
+        // most its PDC1 counterpart, including when owner budgets are tight.
+        let k = atoms.len();
+        let v2 = schedule == Schedule::Current && k >= 8;
+        if v2 {
+            let Some(version) = bytes.get_mut(3) else {
+                return Err(unknown(report, "Missing certificate version."));
+            };
+            *version = b'2';
+            charge(k * k + self.slots.len(), report)?;
+            if self.slots.iter().all(|(domain, law, plan)| {
+                law == plan
+                    && self
+                        .views
+                        .get(*domain)
+                        .is_some_and(|views| projected(views, plan))
+            }) {
+                return Ok(bytes);
+            }
         }
         let atoms: Vec<_> = atoms.into_iter().collect();
         let demands: Vec<u32> = atoms
@@ -124,26 +219,45 @@ impl Problem {
         };
         let mut partitions = vec![BTreeMap::<u64, (u64, u32)>::new(); self.views.len()];
         let mut difference = None;
-        for row in 0..(1u32 << atoms.len()) {
-            if let Err(e) = charge(1 + atoms.len(), report) {
-                if difference.is_some() {
+        let mut legacy = 0..(1u32 << k);
+        let mut feasible = Feasible::new(&demands);
+        loop {
+            let row = if v2 {
+                if feasible.pending.is_empty() {
                     break;
                 }
-                return Err(e);
-            }
-            if demands
-                .iter()
-                .enumerate()
-                .any(|(i, mask)| row & (1 << i) != 0 && row & mask != *mask)
-            {
-                continue;
-            }
-            if let Err(e) = charge(terms, report) {
-                if difference.is_some() {
-                    break;
+                // Reserve for the whole path and all domains before descent.
+                if let Err(e) = charge(k + terms, report) {
+                    if difference.is_some() {
+                        break;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
+                let Some(row) = feasible.next() else { break };
+                row
+            } else {
+                let Some(row) = legacy.next() else { break };
+                if let Err(e) = charge(1 + k, report) {
+                    if difference.is_some() {
+                        break;
+                    }
+                    return Err(e);
+                }
+                if demands
+                    .iter()
+                    .enumerate()
+                    .any(|(i, mask)| row & (1 << i) != 0 && row & mask != *mask)
+                {
+                    continue;
+                }
+                if let Err(e) = charge(terms, report) {
+                    if difference.is_some() {
+                        break;
+                    }
+                    return Err(e);
+                }
+                row
+            };
             let eval = |formula: &Formula| {
                 truth(formula, |a| {
                     atoms.binary_search(&a).is_ok_and(|i| row & (1 << i) != 0)
@@ -217,23 +331,25 @@ impl Problem {
 }
 
 pub(super) fn validate(law: &Decision) -> Verdict<()> {
-    verify(law, law, false, law.verify).map(|_| ())
+    verify(law, law, false, law.verify, Schedule::Current).map(|_| ())
 }
 pub(super) fn prove(base: &Decision, candidate: &Decision) -> Verdict<(Report, Vec<u8>)> {
-    bounded(base, candidate, base.verify)
+    bounded(base, candidate, base.verify, Schedule::Current)
 }
 pub(super) fn bounded(
     base: &Decision,
     candidate: &Decision,
     limit: usize,
+    schedule: Schedule,
 ) -> Verdict<(Report, Vec<u8>)> {
-    verify(base, candidate, true, limit.min(base.verify))
+    verify(base, candidate, true, limit.min(base.verify), schedule)
 }
 fn verify(
     base: &Decision,
     candidate: &Decision,
     compare: bool,
     limit: usize,
+    schedule: Schedule,
 ) -> Verdict<(Report, Vec<u8>)> {
     let mut report = Report::new(
         0,
@@ -264,6 +380,66 @@ fn verify(
             })
             .collect(),
     };
-    let bytes = problem.check(&mut report, limit, compare)?;
+    let bytes = problem.check(&mut report, limit, compare, schedule)?;
     Ok((report, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruned_search_matches_exhaustive_values_and_witnesses() {
+        // Generate 8..12 correlated atoms, varying which subexpressions are
+        // granted. Compare the same obligation under both cost schedules.
+        for count in 8..=12 {
+            let hits: Vec<_> = (0..count)
+                .map(|i| {
+                    Term::Hit(Atom {
+                        threshold: 1 + i / 3,
+                        needed: 1 + (i % 3) as u16,
+                    })
+                })
+                .collect();
+            for mix in 0u32..32 {
+                let mut formula = vec![hits[0]];
+                for (i, hit) in hits.iter().enumerate().skip(1) {
+                    formula.push(*hit);
+                    if mix & (1 << ((i + 2) % 5)) != 0 {
+                        formula.push(Term::Not);
+                    }
+                    formula.push(if mix & (1 << (i % 5)) != 0 {
+                        Term::And
+                    } else {
+                        Term::Or
+                    });
+                }
+                let mut equivalent = formula.clone();
+                equivalent.extend([Term::Not, Term::Not]);
+                let one = vec![hits[mix as usize % hits.len()]];
+                for (view, law, plan, compare) in [
+                    (&formula, &formula, &formula, true),
+                    (&formula, &formula, &equivalent, true),
+                    (&formula, &formula, &one, true),
+                    (&one, &formula, &formula, false),
+                ] {
+                    let p = Problem {
+                        scalar: Scalar::U16,
+                        width: 3,
+                        views: vec![vec![view.clone()]],
+                        slots: vec![(0, law.clone(), plan.clone())],
+                    };
+                    let verdict = |schedule| {
+                        let mut r = Report::new(0, "test");
+                        p.check(&mut r, crate::frontend::MAX_VERIFY, compare, schedule)
+                            .err()
+                            .map(|e| (e.code, e.slot, e.witness, e.second_witness))
+                    };
+                    let expected = verdict(Schedule::Legacy);
+                    assert!(!matches!(expected, Some((4, ..))));
+                    assert_eq!(verdict(Schedule::Current), expected);
+                }
+            }
+        }
+    }
 }
