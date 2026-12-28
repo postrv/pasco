@@ -174,3 +174,40 @@ the parser, correspondence to native execution, isolation and whether
 tomorrow's workloads resemble today's remain outside the proof. Repeated
 experiments against a known holdout can overfit it. No recommendation
 authorizes a rollout.
+
+## Single-use authority and durable delivery
+
+The monitor may require a rollback. Changing a destination still needs
+independent owner approval. [Delivery.lean](../proofs/Delivery.lean)
+models a grant over the exact stage scope, an inclusive interval of
+scheduled **decision** ticks and a set of terminal actions. The scope binds
+deployment, stage, sink, epoch, policy and cadence. The durable intent
+fixes the action and tick. A retry always uses those original values.
+
+* `origin` and `consequences` link every new effect to the last action of
+  an accepted monitor trace. Its tick is the initial tick plus the
+  number of preceding holds times the cadence. The grant must permit it.
+* `single_use` bounds the history of new effects by one, including across
+  crashes, repeated attempts, mismatched requests and stale receipts.
+  `ack_sound` requires a matching receiver record before completion.
+  `withheld` keeps an unauthorized decision inert. It cannot be retried
+  under different permissions or reinterpreted as a different decision
+  within this model.
+* `finish` gives conditional progress. After any finite history, one
+  successful authorized offer and matching acknowledgement finish the
+  protocol. It makes no assumption that a failing device will recover.
+
+[Register.lean](../proofs/Register.lean) supplies a concrete destination.
+An advance assigns the candidate 10,000 basis points, rollback assigns
+zero, and pause freezes its original share. A receiver commit stores
+the new state and the complete intent together. `commit_refines` and
+`commit_complete` relate this operation to the abstract receipt slot.
+A retry of the same intent is read-only. A different intent conflicts.
+`synced_effect` and `synced_ack` apply the earlier interrupted-write
+theorem to both sides of a lost acknowledgement.
+
+These proofs concern decoded records, serialized operations and durable
+commit boundaries. The host must protect one authoritative store per
+scope against replacement and rollback, supply the approved grant and
+clock, and map each destination to its real identity. Arbitrary network
+effects outside the receiver's transaction are outside the theorem.
