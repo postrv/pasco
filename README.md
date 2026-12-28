@@ -15,7 +15,9 @@ about shipping a standard theory and letting agents improve algorithms
 without gaining authority. The Rust crate has zero third-party dependencies
 and forbids unsafe code.
 
-The [roadmap](ROADMAP.md) describes the next milestones and the [Lean model of safe upgrades](proofs/Canary.lean).
+An owner can also permit several actions at a rollout stage. Pasco
+checks that a new controller honors every obligation inherited from a
+previous one. See the [temporal model](docs/temporal.md) and [roadmap](ROADMAP.md).
 
 ## Review an agent's change
 
@@ -55,6 +57,7 @@ breach. The proposed change would raise a false alarm.
 | Let a proposer learn the cutoff from failed attempts, replay and roll back | [Decision histories and the agent protocol](docs/decision-history.md) |
 | Verify and load the approved executable expressions and price | [Physical plan review](docs/plans.md) |
 | Check normalized evidence independently, including larger gates | [Lean proofs and their scope](docs/lean.md) |
+| Replay a canary and check whether a strategy can inherit a failure | [Temporal contracts](docs/monitors.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
 ## A farm graph in 21 lines

@@ -19,13 +19,19 @@ read-only token. It runs two checks on pull requests.
 | Decision review (base) | PR event's exact `base.sha` | Proposed merge |
 
 The candidate check also runs on pushes to `main`. Each check verifies
-three complete services and the two individual theory rewrites
+the latency, evaluation and quality services and the two theory rewrites
 `InTolerance` and `NoOutliers` in [the quality law](../examples/quality.law.pasco).
 The candidate also [compares](../proofs/check_rank.py) the latency
 law, counting implementation and original Rust and Wasm graph kernels
 with the Lean model on 404 synthetic windows.
-The base check runs on a fresh runner. It reads only the three fixed
-implementation paths from the proposed Git tree, rejecting symlinks,
+
+Checkers with [temporal monitors](monitors.md) also check the proposed
+canary implementation against the fourth sensor and admit the proposed
+fast and slow strategies against their own copy of the monitor. These
+three files remain owner-controlled. The candidate compares 46,656
+six-tick controller and observation histories against Lean.
+The base check runs on a fresh runner. It reads only the fixed
+implementation and strategy paths from the proposed Git tree, rejecting symlinks,
 executables and blobs over 64 KiB. It builds and runs the approved checker
 from the base checkout. Neither check accepts prebuilt certificates.
 
@@ -38,14 +44,14 @@ deployed revision needs a separate live admission check. The logs retain
 the JSON report, including any synthetic counterexample. A failed command
 or malformed report stops review.
 
-Each checker that supports [physical plans](plans.md) also exports three
+Each checker that supports [physical plans](plans.md) also exports the
 typed owners and PDP1 artifacts. Rust reloads each artifact against an
 independently computed SHA-256 pin. Lean checks the same artifact against
 the separate typed law. A base revision predating PDP1 runs its original
 normalized checks. The candidate additionally runs the standalone
 [plan conformance tests](../tools/test_plans.py).
 
-Both checks verify five fresh PDC1 certificates with [Lean](lean.md).
+With canary support both checks verify six fresh PDC1 certificates with [Lean](lean.md).
 The candidate also runs the [scale fixtures](../tools/baseline/scale.py)
 and replays all 27 successful proofs, including a 16-clause implication
 with different normalized formulas. Independent and nested gates with 17,
@@ -55,7 +61,7 @@ A hidden constituent in each 15-clause family must produce a pair of
 synthetic windows. To repeat the candidate checks locally, follow the
 [split review](decisions.md), [certificate replay](lean.md) and
 [quality theory](theories.md) commands. Export each quality theory with
-`--cert` and pass both files to the replay script alongside the three
+`--cert` and pass both files to the replay script alongside the
 service certificates.
 For a base comparison, run those commands in a clean checkout of the
 approved SHA. Supply only the proposed `*.impl.pasco` file to `--impl`

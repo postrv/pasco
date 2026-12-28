@@ -1,5 +1,9 @@
-//! Parse a small total language. Declarations only reference earlier names.
+//! Parse a small total language. Predicates only reference earlier names.
+//! Monitor edges may refer forward to other nodes in a bounded table.
 //! Expansion, nesting, literals and token counts have independent bounds.
+mod monitor;
+
+use super::temporal::{Action, Choice, Node, Rule, Signal, Spec};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -157,6 +161,12 @@ impl<'a> Parser<'a> {
         self.eat(s)
             .then_some(())
             .ok_or_else(|| self.err(&format!("expected '{s}'")))
+    }
+    fn finish(&self) -> Res<()> {
+        if !self.peek().is_empty() {
+            return Err(self.err("unexpected trailing tokens"));
+        }
+        Ok(())
     }
     fn name(&mut self) -> Res<String> {
         let name = self.peek();
@@ -455,6 +465,34 @@ pub(super) fn unit_suffix(unit: &str) -> &str {
 
 pub(super) fn law(source: &str) -> Res<Decision> {
     let mut p = Parser::new(source)?;
+    let decision = service(&mut p)?;
+    p.finish()?;
+    Ok(decision)
+}
+
+/// An explicit temporal parse shares all source and token limits across
+/// the service and the owner monitor. Ordinary decision admission still
+/// requires end-of-input immediately after the service.
+pub(super) fn sensor(source: &str) -> Res<(Decision, Option<Spec>)> {
+    let mut p = Parser::new(source)?;
+    let decision = service(&mut p)?;
+    let spec = if p.peek() == "monitor" {
+        Some(p.monitor_spec()?)
+    } else {
+        None
+    };
+    p.finish()?;
+    Ok((decision, spec))
+}
+
+pub(super) fn strategy(source: &str, spec: &Spec) -> Res<Vec<[Choice; 3]>> {
+    let mut p = Parser::new(source)?;
+    let choices = p.strategy_body(spec)?;
+    p.finish()?;
+    Ok(choices)
+}
+
+fn service(p: &mut Parser<'_>) -> Res<Decision> {
     p.expect("service")?;
     let name = p.name()?;
     let hint = if p.eat("<") {
@@ -537,13 +575,10 @@ pub(super) fn law(source: &str) -> Res<Decision> {
     }
     let (objective, verify) = p.evolution()?;
     p.expect("}")?;
-    if !p.peek().is_empty() {
-        return Err(p.err("unexpected trailing tokens"));
-    }
     Ok(Decision {
         name,
         scalar: p.scalar,
-        unit: p.unit,
+        unit: std::mem::take(&mut p.unit),
         width: p.width,
         domains,
         slots,
@@ -551,7 +586,7 @@ pub(super) fn law(source: &str) -> Res<Decision> {
         fuel,
         window,
         objective,
-        names: p.names,
+        names: std::mem::take(&mut p.names),
         theories,
     })
 }

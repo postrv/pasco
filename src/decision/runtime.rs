@@ -7,7 +7,7 @@
 //! ledger per sink across restarts and implementation changes. A local claim
 //! gives at-most-once release. The transport still needs its own deduplication.
 
-mod ledger;
+pub(crate) mod ledger;
 
 pub use ledger::{FileLedger, MemoryLedger, ReleaseClaim, ReleaseLedger};
 

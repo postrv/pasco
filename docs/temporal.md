@@ -5,7 +5,8 @@ changes from requiring five healthy windows to requiring three. The next
 window fails. Should the new controller hold or roll back?
 
 **It must roll back.** Two failures occurred in the same stage. The
-owner's monitor remembers the first one across the change.
+owner's monitor remembers the first one across the change. Try the
+[checked Rust implementation and CLI](monitors.md).
 
 [Canary.lean](../proofs/Canary.lean) proves this obligation for one
 threshold family. [Temporal.lean](../proofs/Temporal.lean) extends the

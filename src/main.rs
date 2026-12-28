@@ -19,6 +19,10 @@ const BASELINE: &str = "01 12 23 01 12 01";
 const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
        pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
        pasco diff --law LAW --impl IMPL [--json]
+       pasco monitor --law LAW --strategy FILE [--max-states N] [--max-edges N]
+                     [--max-bytes N] [--max-witness N] [--json]
+       pasco shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX
+                    --expect-monitor HEX [--swap INDEX FILE]... --jsonl
        pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
        pasco theories LAW [--cert NAME --out NEW.pdc]
        pasco certify --law LAW --impl IMPL --out NEW.pdc
@@ -163,6 +167,7 @@ fn legacy(args: &[String]) -> Result<(), &'static str> {
 
 fn cli(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd, tail @ ..] if cmd == "shadow" => cli::decisions::shadow(tail),
         [cmd, tail @ ..] if cmd == "cases" => cli::cases(tail),
         [cmd, tail @ ..] if cmd == "theories" => cli::decisions::theories(tail),
         [cmd, tail @ ..] if cmd == "owner" => cli::decisions::owner(tail),
@@ -199,9 +204,12 @@ fn main() -> ExitCode {
         .collect::<Result<Vec<_>, _>>();
     if let Ok(args) = &args
         && let [cmd, tail @ ..] = args.as_slice()
-        && cmd == "diff"
     {
-        return cli::review(tail);
+        match cmd.as_str() {
+            "diff" => return cli::review(tail),
+            "monitor" => return cli::decisions::monitor(tail),
+            _ => (),
+        }
     }
     match args.map_err(String::from).and_then(|args| cli(&args)) {
         Ok(()) => ExitCode::SUCCESS,

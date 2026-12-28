@@ -8,9 +8,19 @@ use std::io::{self, Read};
 use std::path::Path;
 
 mod plan_file;
+mod temporal;
+pub use temporal::{monitor, shadow};
+
+fn sensor(source: &str) -> Result<Decision, String> {
+    let (decision, monitor) = Decision::compile_sensor(source)?;
+    if let Some(id) = monitor {
+        println!("monitor_id {id}");
+    }
+    Ok(decision)
+}
 
 pub fn check(source: &str) -> Result<(), String> {
-    let d = Decision::compile(source)?;
+    let d = sensor(source)?;
     println!(
         "Checked {}<{}> {:?} {}  work {}/{}  depth {}  verify <= {}",
         d.name(),
@@ -129,7 +139,7 @@ pub fn owner(args: &[String]) -> Result<(), String> {
     if out != "--out" {
         return Err("Expected owner LAW --out NEW.pdo".into());
     }
-    let law = Decision::compile(&read_source(source)?)?;
+    let law = sensor(&read_source(source)?)?;
     let bytes = law.owner_bytes();
     if bytes.len() > MAX_OWNER_BYTES {
         return Err("owner exceeds 384 KiB".into());
@@ -142,7 +152,7 @@ pub fn owner(args: &[String]) -> Result<(), String> {
 pub fn plan(args: &[String]) -> Result<(), String> {
     match args {
         [a, source, b, imp, c, out] if a == "--law" && b == "--impl" && c == "--out" => {
-            let law = Decision::compile(&read_source(source)?)?;
+            let law = sensor(&read_source(source)?)?;
             let next = implementation(&law, imp)?;
             let bytes = next.plan_bytes()?;
             export(out, &bytes)?;
@@ -160,7 +170,7 @@ pub fn plan(args: &[String]) -> Result<(), String> {
 
 fn open_plan(source: &str, path: &str, pin: &str) -> Result<Decision, String> {
     let expected = pin.parse()?;
-    let law = Decision::compile(source)?;
+    let law = Decision::compile_sensor(source)?.0;
     let bytes = plan_file::read(Path::new(path)).map_err(|e| format!("{path}: {e}"))?;
     law.load_plan(&bytes, expected)
 }
@@ -190,7 +200,7 @@ pub fn verify_plan(args: &[String]) -> Result<(), String> {
 pub fn certify(args: &[String]) -> Result<(), String> {
     match args {
         [a, source, b, imp, c, out] if a == "--law" && b == "--impl" && c == "--out" => {
-            let law = Decision::compile(&read_source(source)?)?;
+            let law = sensor(&read_source(source)?)?;
             let plan = implementation(&law, imp)?;
             export(out, &plan.certificate().map_err(|e| e.human())?)
         }

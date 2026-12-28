@@ -11,6 +11,7 @@ mod parser;
 pub mod plan;
 pub mod runtime;
 pub use runtime::*;
+pub mod temporal;
 pub mod theories;
 
 use crate::diff::Report;
@@ -160,6 +161,28 @@ impl Decision {
         }
         Ok(())
     }
+    /// For physical plan tooling only. Validate the entire source, including
+    /// any temporal contract, then extract its exact-output sensor. A sensor
+    /// approval alone never approves the surrounding monitor or a strategy.
+    pub fn compile_sensor(text: &str) -> Result<(Self, Option<Digest>), String> {
+        Self::checked_sensor(text)
+            .map(|(sensor, monitor)| (sensor, monitor.map(|(_, id)| id)))
+            .map_err(|e| e.message)
+    }
+
+    fn checked_sensor(text: &str) -> Verdict<(Self, Option<(temporal::Spec, Digest)>)> {
+        let invalid = |msg| Box::new(Report::invalid(msg));
+        let (sensor, spec) = parser::sensor(text).map_err(invalid)?;
+        theories::prove(&sensor)?;
+        sensor.check_bounds()?;
+        checker::validate(&sensor)?;
+        let monitor = spec
+            .map(|spec| temporal::bind(&sensor, &spec).map(|id| (spec, id)))
+            .transpose()
+            .map_err(invalid)?;
+        Ok((sensor, monitor))
+    }
+
     /// Validate the owner source, including the combined disclosure of every domain.
     pub fn compile(text: &str) -> Result<Self, String> {
         Self::checked(text).map_err(|e| e.message)
@@ -323,7 +346,7 @@ pub fn is_decision(source: &str) -> bool {
 
 /// Compare an owner source to a file containing only implementations.
 pub fn review(law: &str, implementation: &str) -> Report {
-    match Decision::checked(law).and_then(|d| d.candidate(implementation)) {
+    match Decision::checked_sensor(law).and_then(|(sensor, _)| sensor.candidate(implementation)) {
         Ok((_, report, _)) => report,
         Err(report) => *report,
     }

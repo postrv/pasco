@@ -1,0 +1,1 @@
+implement breach = CountAtLeast(batch, 201ms) >= 2

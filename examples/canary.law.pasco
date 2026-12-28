@@ -1,0 +1,58 @@
+// Four whole-millisecond observations per public minute.
+// Two or more readings above 200 ms count as one failed window.
+service CanaryLatency {
+    input batch: Batch<Milliseconds:u32, 4>
+    law breach = OrderStatistic(batch, 2) >= 201ms
+    grant {
+        fuel <= 160
+        cost oblivious
+        window disjoint
+        cadence fixed(60)
+        budget 6
+        domain release { observe breach; quota 1 }
+    }
+    emit release <- breach
+    evolve {
+        preserves exact_output
+        improves work
+        verify <= 2000
+    }
+}
+
+// The owner carries the streak and remaining holds across every swap.
+monitor Canary {
+    sensor release breach failed_when true
+    holds 5
+    initial fresh
+
+    state fresh {
+        healthy require hold goto one
+        failed require hold goto red
+        inconclusive require pause
+    }
+    state one {
+        healthy require hold goto two
+        failed require hold goto red
+        inconclusive require pause
+    }
+    state two {
+        healthy allow hold, advance goto three
+        failed require hold goto red
+        inconclusive require pause
+    }
+    state three {
+        healthy allow hold, advance goto four
+        failed require hold goto red
+        inconclusive require pause
+    }
+    state four {
+        healthy require advance
+        failed require hold goto red
+        inconclusive require pause
+    }
+    state red {
+        healthy require hold goto one
+        failed require rollback
+        inconclusive require pause
+    }
+}

@@ -1,0 +1,33 @@
+// Invalid proposal. After one failure it forgets the required second-failure rollback.
+strategy Forgetful {
+    state fresh {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state one {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state two {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state three {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state four {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state red {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+}

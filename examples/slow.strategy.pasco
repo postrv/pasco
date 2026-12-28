@@ -1,0 +1,33 @@
+// Require five consecutive healthy windows before proposing promotion.
+strategy Slow {
+    state fresh {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state one {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state two {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state three {
+        healthy hold deadline pause
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state four {
+        healthy advance
+        failed hold deadline pause
+        inconclusive pause
+    }
+    state red {
+        healthy hold deadline pause
+        failed rollback
+        inconclusive pause
+    }
+}

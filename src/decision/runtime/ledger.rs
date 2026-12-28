@@ -109,9 +109,30 @@ impl ReleaseLedger for MemoryLedger {
 }
 
 const MAGIC: &[u8; 4] = b"PWL1";
-const CHECKPOINT_SIZE: usize = 4 + 32 + 6 * 8 + 32;
+pub(crate) const CHECKPOINT_SIZE: usize = 4 + 32 + 6 * 8 + 32;
 
 impl MemoryLedger {
+    // Bind an embedded PWL1 checkpoint to the same stage as its enclosing
+    // temporal record. The caller reconstructs the last claim and count.
+    pub(crate) fn agrees(
+        &self,
+        service: &PreparedService,
+        last: Option<WindowId>,
+        spent: u64,
+    ) -> bool {
+        match (&self.0, last) {
+            (None, None) => spent == 0,
+            (Some(p), Some(id)) => {
+                p.scope == service.scope
+                    && p.sink_id == service.grant.sink_id
+                    && p.id == id
+                    && id.start.checked_add(service.width as u64) == Some(p.end)
+                    && p.spent == spent
+            }
+            _ => false,
+        }
+    }
+
     /// Export a bounded checkpoint. The digest detects damage. Authorization
     /// and protection against replacement or rollback belong to the store.
     pub fn encode(&self) -> Result<[u8; CHECKPOINT_SIZE], WindowError> {
@@ -307,9 +328,50 @@ impl Snapshot {
 ///
 /// Keep the directory private. Never replace, truncate or unlink the file
 /// while the destination is live. A fresh ledger is a fresh grant.
-pub struct FileLedger {
+pub struct FileLedger(LockedFile);
+
+impl FileLedger {
+    /// Provision an unused path once. Refuses to overwrite any existing file.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, WindowError> {
+        LockedFile::create(path.as_ref(), |file| {
+            Snapshot {
+                state: MemoryLedger::default(),
+                write_first: 0,
+            }
+            .store(file)
+        })
+        .map(Self)
+    }
+
+    /// Resume an existing checkpoint. Never creates or repairs the file.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, WindowError> {
+        let mut file = LockedFile::open(path.as_ref())?;
+        file.locked(|file| Snapshot::load(file).map(drop))?;
+        Ok(Self(file))
+    }
+}
+
+// Both the release ledger and the temporal journal serialize by physical
+// file, checking that the name still points to the locked inode. Callers
+// keep all decoding, mutation and re-synchronization inside the lock.
+pub(in crate::decision) struct LockedFile {
     file: File,
     path: PathBuf,
+}
+
+// A trusted host callback (e.g. a temporal selector) can unwind while the
+// application keeps this handle alive. Never leave its peers locked out.
+struct UnlockOnDrop<'a> {
+    file: &'a mut File,
+    armed: bool,
+}
+
+impl Drop for UnlockOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.file.unlock();
+        }
+    }
 }
 
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
@@ -327,9 +389,11 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     }
 }
 
-impl FileLedger {
-    /// Provision an unused path once. Refuses to overwrite any existing file.
-    pub fn create(path: impl AsRef<Path>) -> Result<Self, WindowError> {
+impl LockedFile {
+    pub(in crate::decision) fn create(
+        path: &Path,
+        initialize: impl FnOnce(&mut File) -> Result<(), WindowError>,
+    ) -> Result<Self, WindowError> {
         let path = std::path::absolute(path)?;
         let directory = File::open(path.parent().ok_or(WindowError::CorruptLedger)?)?;
         let mut options = OpenOptions::new();
@@ -343,20 +407,14 @@ impl FileLedger {
             file: options.open(&path)?,
             path,
         };
-        ledger.locked(|file| {
-            Snapshot {
-                state: MemoryLedger::default(),
-                write_first: 0,
-            }
-            .store(file)?;
-            directory.sync_all()?;
-            Ok(())
+        ledger.locked(|file| -> Result<(), WindowError> {
+            initialize(file)?;
+            Ok(directory.sync_all()?)
         })?;
         Ok(ledger)
     }
 
-    /// Resume an existing checkpoint. Never creates or repairs the file.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, WindowError> {
+    pub(in crate::decision) fn open(path: &Path) -> Result<Self, WindowError> {
         let path = std::path::absolute(path)?;
         let before = fs::symlink_metadata(&path)?;
         if !before.is_file() {
@@ -366,35 +424,46 @@ impl FileLedger {
         if !same_file(&before, &file.metadata()?) {
             return Err(WindowError::CorruptLedger);
         }
-        let mut ledger = Self { file, path };
-        ledger.locked(|file| Snapshot::load(file).map(drop))?;
-        Ok(ledger)
+        Ok(Self { file, path })
     }
 
-    fn validate_path(&self) -> Result<(), WindowError> {
-        if !same_file(&fs::symlink_metadata(&self.path)?, &self.file.metadata()?) {
+    fn validate_path(path: &Path, file: &File) -> Result<(), WindowError> {
+        if !same_file(&fs::symlink_metadata(path)?, &file.metadata()?) {
             return Err(WindowError::CorruptLedger);
         }
         Ok(())
     }
 
-    fn locked(
+    pub(in crate::decision) fn locked<T, E: From<WindowError>>(
         &mut self,
-        update: impl FnOnce(&mut File) -> Result<(), WindowError>,
-    ) -> Result<(), WindowError> {
-        self.file.try_lock().map_err(io::Error::from)?;
-        let result = self
-            .validate_path()
-            .and_then(|()| update(&mut self.file))
-            .and_then(|()| self.validate_path());
+        update: impl FnOnce(&mut File) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.file
+            .try_lock()
+            .map_err(io::Error::from)
+            .map_err(WindowError::from)?;
+        let mut guard = UnlockOnDrop {
+            file: &mut self.file,
+            armed: true,
+        };
+        let result = (|| {
+            Self::validate_path(&self.path, guard.file)?;
+            let value = update(guard.file)?;
+            Self::validate_path(&self.path, guard.file)?;
+            Ok::<T, E>(value)
+        })();
         // Always attempt unlock. Preserve the original error if both fail.
-        result.and(self.file.unlock().map_err(Into::into))
+        let unlocked = guard.file.unlock();
+        guard.armed = false;
+        let value = result?;
+        unlocked.map_err(WindowError::from)?;
+        Ok(value)
     }
 }
 
 impl ReleaseLedger for FileLedger {
     fn claim(&mut self, claim: ReleaseClaim<'_>) -> Result<(), WindowError> {
-        self.locked(|file| {
+        self.0.locked(|file| {
             let mut snapshot = Snapshot::load(file)?;
             snapshot.state.claim(claim)?;
             snapshot.store(file)
@@ -405,6 +474,28 @@ impl ReleaseLedger for FileLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwinding_a_transaction_unlocks_a_still_live_handle() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("pasco-lock-{}-{nonce}", std::process::id()));
+        let mut handle = FileLedger::create(&path).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle
+                .0
+                .locked::<(), WindowError>(|_| panic!("host callback"))
+        }));
+        assert!(panic.is_err());
+        // Open through an independent file description before releasing
+        // the original handle. Then check the original remains usable.
+        FileLedger::open(&path).unwrap();
+        handle.0.locked(|f| Snapshot::load(f).map(drop)).unwrap();
+        drop(handle);
+        fs::remove_file(path).unwrap();
+    }
 
     fn checkpoint(start: u64, spent: u64) -> [u8; CHECKPOINT_SIZE] {
         MemoryLedger(Some(Progress {

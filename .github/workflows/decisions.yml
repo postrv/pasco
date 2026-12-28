@@ -62,9 +62,8 @@ jobs:
               certs+=("$work/$theory.pdc")
             done
           fi
-          for gate in "${gates[@]}"; do
-            law="examples/$gate.law.pasco"
-            impl="examples/$gate.impl.pasco"
+          read_candidate() {
+            local impl="$1" entry size
             # Read regular blobs at fixed paths, never a candidate symlink or executable.
             entry=$(git -C ../candidate ls-tree HEAD -- "$impl")
             if [[ $entry != "100644 blob "* ]]; then
@@ -76,7 +75,20 @@ jobs:
               echo "::error::$impl exceeds 64 KiB"
               exit 1
             fi
-            git -C ../candidate cat-file blob "HEAD:$impl" > "$work/$gate.impl.pasco"
+            git -C ../candidate cat-file blob "HEAD:$impl" > "$2"
+          }
+          if [[ $CHECKER == candidate || -f src/decision/temporal.rs ]]; then
+            gates+=(canary)
+            for strategy in fast slow; do
+              read_candidate "examples/$strategy.strategy.pasco" "$work/$strategy.pasco"
+              target/debug/pasco monitor --law examples/canary.law.pasco \
+                --strategy "$work/$strategy.pasco" --json
+            done
+          fi
+          for gate in "${gates[@]}"; do
+            law="examples/$gate.law.pasco"
+            impl="examples/$gate.impl.pasco"
+            read_candidate "$impl" "$work/$gate.impl.pasco"
             target/debug/pasco diff --law "$law" --impl "$work/$gate.impl.pasco" --json |
               tee "$work/$gate.json"
             jq -es 'length == 1 and (.[0] |
@@ -108,3 +120,4 @@ jobs:
           cargo +1.98.0 build --locked --offline --release --bin pasco
           python3 -I proofs/check_rank.py
           python3 -I tools/test_plans.py
+          python3 -I tools/check_temporal.py
