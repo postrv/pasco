@@ -30,6 +30,9 @@ canary implementation against the fourth sensor and admit the proposed
 fast and slow strategies against their own copy of the monitor. These
 three files remain owner-controlled. The candidate compares 46,656
 six-tick controller and observation histories against Lean.
+For [durable delivery](delivery.md), the candidate also runs
+`python3 -I tools/check_delivery.py`. It compares 810 snapshots across
+162 disk-backed schedules against the Lean receiver and sender.
 
 With [strategy trials](agency.md) each checker keeps its own Slow
 incumbent, owner pin, training suite and holdout. It reads the proposed

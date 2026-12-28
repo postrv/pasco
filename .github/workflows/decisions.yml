@@ -138,3 +138,4 @@ jobs:
           python3 -I tools/test_plans.py
           python3 -I tools/check_temporal.py
           python3 -I tools/check_agency.py
+          python3 -I tools/check_delivery.py

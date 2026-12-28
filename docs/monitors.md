@@ -145,6 +145,9 @@ overhead. Unfinished checks never authorize a controller.
 Use [Stage](../src/decision/temporal/stage.rs) for a trusted collector.
 [These integration tests](../tests/temporal_ledger.rs) show a complete
 handoff and recovery. The first pilot remains shadow-only.
+For an owner-authorized local effect, start with [Delivery](delivery.md).
+It owns the outbox and requires a durable receiver receipt to finish.
+The lower-level protocol below leaves receipt validation to the host.
 
 1. Compile the approved `TemporalMonitor` and admit each table. Prepare
    a `Stage` with a separately approved monitor ID, sensor plan pin,

@@ -128,6 +128,38 @@ pub fn monitor(args: &[String]) -> ExitCode {
     ExitCode::from(code)
 }
 
+pub(super) fn window<'a>(
+    sensor: &pasco::decision::Decision,
+    fields: impl Iterator<Item = &'a str> + Clone,
+) -> Result<Option<Vec<u64>>, String> {
+    let missing = fields.clone().next() == Some("missing");
+    let values = if missing {
+        if fields.count() != 1 {
+            return Err("unexpected fields after missing".into());
+        }
+        None
+    } else {
+        let mut samples = Vec::with_capacity(sensor.width());
+        for value in fields {
+            if samples.len() >= sensor.width() {
+                return Err("too many readings".into());
+            }
+            samples.push(
+                value
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&x| x <= sensor.scalar().max())
+                    .ok_or("invalid reading")?,
+            );
+        }
+        if samples.len() != sensor.width() {
+            return Err("incorrect window width".into());
+        }
+        Some(samples)
+    };
+    Ok(values)
+}
+
 const HELP: &str = "expected shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX --expect-monitor HEX [--swap INDEX FILE]... --jsonl";
 
 pub fn shadow(args: &[String]) -> Result<(), String> {
@@ -233,31 +265,8 @@ pub fn shadow(args: &[String]) -> Result<(), String> {
         if fields.next().and_then(|s| s.parse::<u64>().ok()) != Some(id.tick) {
             return Err(format!("expected tick {} at index {index}", id.tick));
         }
-        let missing = fields.clone().next() == Some("missing");
-        let values = if missing {
-            if fields.count() != 1 {
-                return Err("unexpected fields after missing".into());
-            }
-            None
-        } else {
-            let mut samples = Vec::with_capacity(sensor.width());
-            for value in fields {
-                if samples.len() >= sensor.width() {
-                    return Err("too many readings".into());
-                }
-                samples.push(
-                    value
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|&x| x <= sensor.scalar().max())
-                        .ok_or("invalid reading")?,
-                );
-            }
-            if samples.len() != sensor.width() {
-                return Err("incorrect window width".into());
-            }
-            Some(samples)
-        };
+        let values = window(sensor, fields)?;
+        let missing = values.is_none();
         let (signal, action) = if terminal {
             ("null".to_owned(), "null".to_owned())
         } else {

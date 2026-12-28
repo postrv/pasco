@@ -24,6 +24,8 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
        pasco compete --law LAW --baseline FILE --trial FILE --expect-trial HEX
                      --train FILE --holdout FILE (--strategy FILE | --sandbox WASM)...
                      [--out NEW.strategy.pasco] [--json]
+       pasco delivery init|tick|status|apply|deliver --law LAW --plan PLAN --expect-plan HEX
+                      --effects FILE --expect-effects HEX --root DIR [--strategy FILE] --json
        pasco shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX
                     --expect-monitor HEX [--swap INDEX FILE]... --jsonl
        pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
@@ -210,6 +212,7 @@ fn main() -> ExitCode {
     {
         match cmd.as_str() {
             "diff" => return cli::review(tail),
+            "delivery" => return cli::decisions::delivery(tail),
             "compete" => return cli::decisions::compete(tail),
             "monitor" => return cli::decisions::monitor(tail),
             _ => (),

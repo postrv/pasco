@@ -7,6 +7,8 @@ use pasco::digest::sha256;
 use std::io::{self, Read};
 use std::path::Path;
 
+mod delivery;
+pub use delivery::delivery;
 mod compete;
 pub use compete::compete;
 mod plan_file;

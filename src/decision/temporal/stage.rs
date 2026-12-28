@@ -43,7 +43,7 @@ pub trait Selector {
     fn select(&self, prior: &[Option<ReleasedBits>]) -> &Controller;
 }
 
-struct Fixed<'a>(&'a Controller);
+pub(super) struct Fixed<'a>(pub(super) &'a Controller);
 impl Selector for Fixed<'_> {
     fn select(&self, _: &[Option<ReleasedBits>]) -> &Controller {
         self.0
@@ -217,6 +217,25 @@ impl<'m> Stage<'m> {
         Ok(stage)
     }
 
+    /// Identity of the approved monitor, deployment, stage, grant and clock.
+    /// Independent of the physical plan and controller implementation.
+    pub fn scope_id(&self) -> Digest {
+        self.scope
+    }
+
+    pub(super) fn binding(&self) -> &Binding {
+        &self.binding
+    }
+
+    pub(super) fn bind_effect(&mut self, scope: Digest) {
+        self.scope = scope;
+    }
+
+    pub(super) fn scheduled(&self, tick: u64) -> bool {
+        (0..=self.monitor.holds())
+            .any(|index| self.window_id(index).is_ok_and(|id| id.tick == tick))
+    }
+
     /// Exact public offsets and clock tick. The collector must report an
     /// absent window explicitly instead of skipping ahead or resetting.
     pub fn window_id(&self, index: u8) -> Result<WindowId, StageError> {
@@ -353,29 +372,58 @@ impl<'m> Stage<'m> {
         Ok((record, node, status))
     }
 
-    fn transact<T>(
+    fn transact<T, E: From<StageError> + From<WindowError>>(
         &self,
         ledger: &mut TemporalLedger,
-        change: impl FnOnce(&mut Record, u8, Status) -> Result<(bool, T), StageError>,
-    ) -> Result<T, StageError> {
+        change: impl FnOnce(&mut Record, u8, Status) -> Result<(bool, T), E>,
+    ) -> Result<T, E> {
         if ledger.scope != self.scope {
-            return Err(StageError::Binding);
+            return Err(StageError::Binding.into());
         }
-        let update = |bytes: &Payload| {
+        let update = |generation: Option<u64>, bytes: &Payload| -> Result<_, E> {
             let (mut record, node, status) = self.restore(bytes)?;
+            // Exactly one generation per tick, plus one for the terminal
+            // acknowledgement. Mirror repairs never change the generation.
+            let expected =
+                record.history.len() as u64 + u64::from(matches!(status, Status::Done(_)));
+            if generation.is_some_and(|g| g != expected) {
+                return Err(corrupt().into());
+            }
             let (write, value) = change(&mut record, node, status)?;
             Ok((if write { Some(record.encode()?) } else { None }, value))
         };
         match &mut ledger.store {
-            Store::File(file) => file.transact(update),
+            Store::File(file) => file.transact_versioned(|g, bytes| update(Some(g), bytes)),
             Store::Memory(bytes) => {
-                let (next, value) = update(bytes)?;
+                let (next, value) = update(None, bytes)?;
                 if let Some(payload) = next {
                     **bytes = payload;
                 }
                 Ok(value)
             }
         }
+    }
+
+    // Hold the outbox lock first, then inspect or commit the local
+    // destination. Only a verified receipt requests an acknowledgement.
+    pub(super) fn delivery_transaction<T, E: From<StageError> + From<WindowError>>(
+        &self,
+        ledger: &mut TemporalLedger,
+        change: impl FnOnce(Status) -> Result<(Option<PendingDelivery>, T), E>,
+    ) -> Result<T, E> {
+        if !matches!(ledger.store, Store::File(_)) {
+            return Err(StageError::Binding.into());
+        }
+        self.transact(ledger, |record, _, status| {
+            let (ack, value) = change(status)?;
+            if let Some(intent) = ack {
+                if status != Status::Pending(intent) {
+                    return Err(StageError::Acknowledgement.into());
+                }
+                record.terminal = Some((intent, true));
+            }
+            Ok((ack.is_some(), value))
+        })
     }
 
     /// Re-offer the same pending intent on restart or a lost response.

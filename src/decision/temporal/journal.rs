@@ -50,9 +50,9 @@ impl Journal {
 
     // No state is cached across calls. Never expose a proposed reply to
     // the caller until both copies are durable and the lock is released.
-    pub(super) fn transact<T, E: From<WindowError>>(
+    pub(super) fn transact_versioned<T, E: From<WindowError>>(
         &mut self,
-        change: impl FnOnce(&Payload) -> Result<(Option<Payload>, T), E>,
+        change: impl FnOnce(u64, &Payload) -> Result<(Option<Payload>, T), E>,
     ) -> Result<T, E> {
         self.file.locked(|f| transaction(f, self.scope, change))
     }
@@ -61,10 +61,10 @@ impl Journal {
 fn transaction<T, E: From<WindowError>>(
     file: &mut impl Medium,
     scope: Digest,
-    change: impl FnOnce(&Payload) -> Result<(Option<Payload>, T), E>,
+    change: impl FnOnce(u64, &Payload) -> Result<(Option<Payload>, T), E>,
 ) -> Result<T, E> {
     let record = recover(file, scope)?;
-    let (next, value) = change(&record.payload)?;
+    let (next, value) = change(record.generation, &record.payload)?;
     if let Some(payload) = next {
         let generation = record
             .generation
@@ -310,7 +310,7 @@ mod tests {
         let sequence = ["read", "sync", "right", "sync", "left", "sync"];
         for fault in 0..=sequence.len() {
             let mut d = Disk::new(old, old, fault);
-            let result = transaction(&mut d, OWNER, |p| {
+            let result = transaction(&mut d, OWNER, |_, p| {
                 assert_eq!(p, &OPEN);
                 Ok::<_, WindowError>((Some(PENDING), "offer"))
             });
@@ -347,7 +347,7 @@ mod tests {
             };
             for fault in 0..=sequence.len() {
                 let mut d = Disk::new(damaged, pending, fault);
-                let result = transaction(&mut d, OWNER, |p| Ok::<_, WindowError>((None, *p)));
+                let result = transaction(&mut d, OWNER, |_, p| Ok::<_, WindowError>((None, *p)));
                 if fault == 0 {
                     assert_eq!(result.unwrap(), PENDING);
                     assert_eq!(d.operations, sequence);
@@ -387,7 +387,7 @@ mod tests {
         }
         let mut d = Disk::new(last, last, 0);
         assert_eq!(
-            transaction(&mut d, OWNER, |_| Ok((Some(PENDING), ()))),
+            transaction(&mut d, OWNER, |_, _| Ok((Some(PENDING), ()))),
             Err(WindowError::Overflow)
         );
         assert_eq!(d.operations, ["read", "sync"]);
@@ -407,17 +407,17 @@ mod tests {
         assert!(Journal::create(&path, OWNER, &OPEN).is_err());
         assert!(Journal::open(&path, sha256(b"another stage")).is_err());
         let mut peer = Journal::open(&path, OWNER).unwrap();
-        let read = |j: &mut Journal| j.transact(|p| Ok::<_, WindowError>((None, *p)));
+        let read = |j: &mut Journal| j.transact_versioned(|_, p| Ok::<_, WindowError>((None, *p)));
         let file = File::options().read(true).write(true).open(&path).unwrap();
         file.try_lock().unwrap();
         assert!(matches!(read(&mut writer), Err(WindowError::Storage(_))));
         file.unlock().unwrap();
         writer
-            .transact(|_| Ok::<_, WindowError>((Some(PENDING), ())))
+            .transact_versioned(|_, _| Ok::<_, WindowError>((Some(PENDING), ())))
             .unwrap();
         assert_eq!(read(&mut peer).unwrap(), PENDING);
         assert_eq!(
-            peer.transact::<(), _>(|_| Err(WindowError::Policy)),
+            peer.transact_versioned::<(), _>(|_, _| Err(WindowError::Policy)),
             Err(WindowError::Policy)
         );
         assert_eq!(read(&mut writer).unwrap(), PENDING);
