@@ -12,9 +12,15 @@ A research proposal, with a checked model and a reproducible baseline. The [case
 | 17 · Time | Carry obligations across upgrades and prove progress against deadlines. |
 | 18 · Agency | Admit strategies under explicit owner constraints and measure improvements. |
 | 19 · Consequences | [Bind actions to single-use authority and durable delivery](docs/delivery.md). |
-| 20 · Signalbook | Compose verified theories of decisions, time and effects. |
+| 20 · Signalbook | [Compose verified theories of decisions, time and effects](docs/composition.md). |
 
 Milestone 19 connects the [temporal theory](docs/temporal.md) to a durable local rollout register. A [Lean pilot](proofs/DeliveryPilot.lean) and [working demo](docs/delivery.md#run-the-demo) cover a lost rollback receipt, a pause on missing data and a withheld advance. Live rollout control remains in shadow mode until the actual provider meets the delivery obligations.
+
+Milestone 20 implements the [Signalbook composition rules](proofs/Signalbook.lean).
+The [pilot](docs/composition.md#run-the-demo) uses the same host and
+strategy language for a canary rollout and an agent evaluation gate.
+Both enforce a shared work ceiling across upgrades and require a
+separate approval for the destination.
 
 ## What someone would install it for
 

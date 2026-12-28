@@ -27,12 +27,20 @@ structure Rule where
   law : Program
   body : Program
 
+/-- Preserve the owner's clock for composition. Zero means the associated
+    cadence or allowance was absent from the source contract. -/
+structure WindowPolicy where
+  disjoint : Bool
+  cadence : Nat
+  allowance : Nat
+
 structure Bundle where
   bits : Nat
   width : Nat
   fuel : Nat
   verify : Nat
   objective : Nat
+  window : WindowPolicy
   rules : List Rule
   work : Nat
   depth : Nat
@@ -198,6 +206,7 @@ private structure Owner where
   fuel : Nat
   verify : Nat
   objective : Nat
+  window : WindowPolicy
   rules : List Rule
   domains : Array Recipient
   slots : List Slot
@@ -219,10 +228,9 @@ private def readOwner : Parse Owner := do
   if fuel ≥ 2^32 ∨ verify > 256000 then throw "invalid grant"
   let objective ← byte
   if objective = 0 ∨ objective > 3 then throw "invalid objective"
-  if (← byte) > 1 then throw "invalid window flag"
-  -- Zero encodes absence. Every other u64 is a positive grant.
-  let _cadence ← word 8
-  let _budget ← word 8
+  let flag ← byte
+  if flag > 1 then throw "invalid window flag"
+  let window : WindowPolicy := ⟨flag == 1, ← word 8, ← word 8⟩
   let names ← named m n
   let mut rules : List Rule := []
   if version = 50 then
@@ -250,7 +258,7 @@ private def readOwner : Parse Owner := do
       throw "output count exceeds recipient quota"
   let s ← get
   if s.pos ≠ s.bytes.size then throw "trailing owner data"
-  return ⟨bits, n, fuel, verify, objective, rules, domains, slots.reverse⟩
+  return ⟨bits, n, fuel, verify, objective, window, rules, domains, slots.reverse⟩
 
 private def readBundle (owner : ByteArray) : Parse Bundle := do
   expect "PDP1".toUTF8 "expected PDP1"
@@ -284,7 +292,7 @@ private def readBundle (owner : ByteArray) : Parse Bundle := do
   if size = 0 ∨ size > 65536 then throw "invalid evidence length"
   let ordered := groups.toList.map fun g => {g with laws := g.laws.reverse, plans := g.plans.reverse}
   return ⟨approved.bits, approved.width, approved.fuel, approved.verify,
-    approved.objective, approved.rules, work, depth,
+    approved.objective, approved.window, approved.rules, work, depth,
     ordered, bindings.reverse, s.bytes.extract s.pos s.bytes.size⟩
 
 /-- The two files are separate inputs to the checker. The owner contract

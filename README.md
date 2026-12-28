@@ -61,6 +61,7 @@ breach. The proposed change would raise a false alarm.
 | Replay a canary and check whether a strategy can inherit a failure | [Temporal contracts](docs/monitors.md) |
 | Compare admitted strategies against an incumbent and a frozen holdout | [Strategy trials](docs/agency.md) |
 | Give a controller permission to roll back once and recover a lost receipt | [Durable delivery](docs/delivery.md) |
+| Use one streak and deadline rule for both latency and an agent evaluation | [Signalbook composition](docs/composition.md) |
 | Define a quality gate without a compiler change | [Derived theories](docs/theories.md) |
 
 ## Would a rollout advance too early?
@@ -105,6 +106,36 @@ The [demo](docs/delivery.md#run-the-demo) also shows what happens when
 the same controller wants to advance after three healthy windows.
 The owner withheld that permission, so the candidate stays at 5%.
 All three runs use synthetic Argo data and leave live traffic alone.
+
+## Can an agent earn promotion?
+
+An [evaluation service](examples/signalbook/evaluation.law.pasco)
+requires 95 of 100 scores to reach 80 and every score to reach 40.
+Only the combined pass bit leaves the sensor. The owner can turn that
+decision into a policy over successive evaluations.
+
+```pasco
+compose EvaluationGate {
+    sensor release pass failed_when false
+    streak healthy 2 to 3 failed 2
+    deadline 4 ticks
+    work <= 800
+    effects release { advance, rollback, pause }
+}
+```
+
+```sh
+cargo build --locked --offline --bin pasco
+python3 -I tools/signalbook_demo.py
+```
+
+The [same strategy](examples/signalbook/three.strategy.pasco) works
+with a latency breach or an evaluation pass. The two owners give those
+bits opposite meanings. The demo carries a passing result through a
+strategy change, refuses a rollback outside the evaluation grant and
+freezes the candidate when evidence alternates until the deadline.
+Add `--lean` to [replay both physical plans and all four scenarios](docs/composition.md#run-the-demo)
+in Lean. All changes stay in temporary local registers.
 
 ## A farm graph in 21 lines
 
@@ -195,6 +226,8 @@ Expected readings for steps 2 and 5: owner sees `48 kg`, `63 kg`, `15 kg`, and `
 
 ### Signalbook
 [Signalbook](docs/signalbook.md) is Pasco's standard theory of observations (`Extrema`, `Min`/`Max`/`Diff`, `SpreadFlag`, `WithinRange`, `Band`, `Bucket`, `OrderStatistic`, `Sorted`, `TopK`, `CountAtLeast`, `SumClamped`, and tagged `MinSheepCanonical`/`MinSheepIndependent`) plus checked named refinements (`theory`). Clients depend on mathematical meaning, never on a concrete schedule.
+Its [composition rules](docs/composition.md) connect physical decision
+plans to consecutive evidence, deadlines and single-use effects.
 
 ### Proof-Carrying Evolution
 Proposers submit bounded binary frames: `PGR1` DAG construction proofs with endpoint/pair-coverage certificates for weight graphs, and `NLG1` local rewrite proofs with reusable `CertifiedLemma`s for tagged flocks ([DESIGN.md](DESIGN.md#proof-carrying-upgrades)). Admission meters every byte and step before allocation, verifies exact output equivalence, and requires cost improvement. Under tagged selection, choosing among tied minima is a hyperproperty ([refinement paradox](https://cgi.cse.unsw.edu.au/~carrollm/probs/Papers/Morgan-06.pdf)): 16 binary inputs miss weight-dependent tie leaks, so small selectors are checked across all 75 rank orderings while large flocks replay tie-preserving rewrites. Only an explicit owner migration permit can change tie policy.

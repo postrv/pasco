@@ -1,0 +1,30 @@
+// At least 95 passing cases, and none below the minimum score.
+service Evaluation {
+    input batch: Batch<Score:u16, 100>
+    law enough = OrderStatistic(batch, 5) >= 80Score
+    law floor = Min(batch) >= 40Score
+    law pass = enough && floor
+    grant {
+        fuel <= 1800
+        cost oblivious
+        window disjoint
+        cadence fixed(1)
+        budget 4
+        domain release { observe pass; quota 1 }
+    }
+    emit release <- pass
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 4000
+    }
+}
+
+// A pass is healthy. Agent promotion requires consecutive passing suites.
+compose EvaluationGate {
+    sensor release pass failed_when false
+    streak healthy 2 to 3 failed 2
+    deadline 4 ticks
+    work <= 800
+    effects release { advance, rollback, pause }
+}

@@ -42,6 +42,9 @@ For [Signalbook composition](composition.md), the candidate runs
 and stage with Lean on 48,188 schedules across eight policies. These
 include both bit polarities, controller changes, one-tick deadlines
 and selected histories at the 64-node and 256-tick limits.
+The CI job runs the [composition demo](composition.md#run-the-demo)
+through the debug CLI. Decisions replays the same four cases in release
+mode with Lean checking both physical plans and their declared clocks.
 
 With [strategy trials](agency.md) each checker keeps its own Slow
 incumbent, owner pin, training suite and holdout. It reads the proposed

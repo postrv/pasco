@@ -1,0 +1,12 @@
+effects v1
+monitor fef1afd8061bbd27a5bb5f69923bf9122d038e3621b231ae2058472d67f6fbed
+deployment 8
+stage 1
+sink 12
+epoch 4
+first_start 0
+first_tick 0
+earliest 0
+latest 3
+initial_bps 500
+allow advance pause

@@ -140,3 +140,4 @@ jobs:
           python3 -I tools/check_agency.py
           python3 -I tools/check_delivery.py
           python3 -I tools/check_signalbook.py
+          python3 -I tools/signalbook_demo.py --pasco target/release/pasco --lean
