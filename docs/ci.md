@@ -1,5 +1,10 @@
 # Reviewing decision proposals in CI
 
+For another repository, start with the [reusable review](review.md).
+It uses an owner manifest, the versioned binary and an isolated Git
+snapshot. The rest of this page describes Pasco's own development CI,
+which also replays Lean proofs and runs the research fixtures.
+
 An agent proposing a faster implementation should change only the
 [latency](../examples/latency.impl.pasco),
 [evaluation](../examples/evaluation.impl.pasco) or

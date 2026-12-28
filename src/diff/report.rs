@@ -93,6 +93,10 @@ impl Report {
     /// One JSON object, with the same keys on success and failure. The
     /// machine contract is the version, code, status and typed fields.
     pub fn json(&self) -> String {
+        self.json_with_fields("")
+    }
+
+    pub(crate) fn json_with_fields(&self, fields: &str) -> String {
         let cost = |cost: Cost| format!(r#"{{"work":{},"depth":{}}}"#, cost.work, cost.depth);
         let span = |s: Span| format!(r#"{{"start":{},"end":{}}}"#, s.start, s.end);
         let batch = |values: &[u64]| json_array(values.iter().map(u64::to_string));
@@ -101,7 +105,7 @@ impl Report {
                 r#"{{"schema":"pasco.diff/v1","code":{},"status":"{}","message":{},"#,
                 r#""before":{},"after":{},"improves":{},"verify_used":{},"verify_limit":{},"#,
                 r#""policy_changes":{},"slot":{},"candidate_span":{},"#,
-                r#""witness":{},"second_witness":{},"original":{},"proposed":{}}}"#
+                r#""witness":{},"second_witness":{},"original":{},"proposed":{}{}}}"#
             ),
             self.code,
             self.status(),
@@ -117,7 +121,8 @@ impl Report {
             nullable(self.witness.as_deref().map(batch)),
             nullable(self.second_witness.as_deref().map(batch)),
             nullable(self.original.as_deref().map(quote)),
-            nullable(self.proposed.as_deref().map(quote))
+            nullable(self.proposed.as_deref().map(quote)),
+            fields
         )
     }
 

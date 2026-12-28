@@ -15,6 +15,15 @@ For [split decisions](decisions.md), the approved law supplies the reference,
 bindings and policy. Only the implementation comes from the proposal.
 See the [CI setup](ci.md) for how to keep them separate.
 
+Use `diff --sensor --law LAW --impl FILE --json` to name the scope
+explicitly. The split form retains its sensor-only meaning without that
+flag. Its CLI report adds `scope`, `contract_id`, `monitor_id` and the
+ordered `recipients` of emitted outputs. A plain decision has a null
+monitor ID. The complete-service form rejects `--sensor`. Use
+[`monitor`](monitors.md) for a controller and [`compose`](composition.md)
+for the full stage. The [reusable review](review.md) checks that each
+required result covers the correct scope and agrees on artifact identities.
+
 For complete services the first file is the approved baseline. The optional `--against` makes
 its role explicit. Keep the baseline, checker binary and CI job under
 independent owner control. A check comparing two files supplied by an

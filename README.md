@@ -4,6 +4,48 @@
 
 **Fixed intent. Freedom of execution.**
 
+Could a pull request let a build through that you meant to stop? Pasco
+generates boundary tests from the release rule you approved. Start with
+your existing Python or Rust code and synthetic inputs.
+
+## Catch a regression in five minutes
+
+[Install v0.2.0](docs/install.md) for Linux x86-64 or Apple Silicon macOS
+under the [MIT + NO CLAUDE license](LICENSE). The archive includes this
+example. Run it from the extracted directory with Python 3.10+. From a
+source checkout, first run `cargo build --locked --offline --bin pasco`.
+
+The [owner's rule](examples/evaluation.law.pasco) requires at least 95 of
+100 scores to reach 80 and **every** score to reach 40. Try weakening the
+floor in [Python](examples/test_evaluation.py) by one point.
+
+```sh
+work=$(mktemp -d)
+python3 -I examples/test_evaluation.py --floor 39 --save "$work/failure.json"
+```
+
+The test exits 1 and shows exactly what got through.
+
+```text
+release.pass failed on synthetic input [39, 80 × 99]
+Expected false from evaluation.law.pasco. Python returned True.
+99/100 reached 80 (need 95). Minimum score 39 (need 40).
+```
+
+Remove the override to restore the correct threshold. Check the saved
+regression offline and run the full suite.
+
+```sh
+python3 -I examples/test_evaluation.py --fixture "$work/failure.json"
+python3 -I examples/test_evaluation.py
+```
+
+[Keep the test in pytest](docs/evaluation.md) or [review changes in your
+own CI](docs/review.md). Passing examples establish agreement on those
+inputs. For a proof over every valid input, express the decision in Pasco.
+
+## How Pasco works
+
 Pasco is a small language for reviewing and improving decisions over
 private data. An owner specifies the result, who may see it and the
 resource budget. An agent proposes an implementation. Pasco checks
@@ -173,7 +215,7 @@ service YardWeighIn<16> {
 
 At Trafalgar in 1805, Admiral Nelson wanted to signal *"England confides that every man will do his duty."* As [Lieutenant John Pasco recalled](https://www.rnars.org.uk/documents/Communicator/The%20Communicator%20Summer%201953.pdf#page=23), *confides* had to be spelled out letter by letter, whereas *expects* already had a code in the fleet's signal book; Pasco suggested the faster word, and Nelson had to approve it because the two words carried different shades of meaning. In Pasco, an optimizer proposes a faster implementation, the checker adopts it automatically only when it proves equivalence, and changing what a contract promises remains an owner decision.
 
-## Quickstart
+## Farm graph quickstart
 
 Requires Rust 2024 (`cargo`, no external crate downloads). Node.js is optional for `--wasm` benchmarks.
 

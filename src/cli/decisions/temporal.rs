@@ -96,7 +96,9 @@ pub fn monitor(args: &[String]) -> ExitCode {
                 m.monitor_id()
             );
             let details = format!(
-                r#","monitor_id":"{}","controller_id":"{}""#,
+                r#","contract_id":"{}","recipient":{},"monitor_id":"{}","controller_id":"{}""#,
+                m.sensor().contract_id(),
+                quote(m.recipient()),
                 m.monitor_id(),
                 c.id()
             );
@@ -121,7 +123,7 @@ pub fn monitor(args: &[String]) -> ExitCode {
     } = used;
     if json {
         println!(
-            r#"{{"schema":"pasco.monitor/v1","status":"{status}","code":{code},"message":{},"states":{states},"edges":{edges},"scratch_bytes":{scratch_bytes},"witness_ticks":{witness_ticks}{details}}}"#,
+            r#"{{"schema":"pasco.monitor/v1","scope":"controller","status":"{status}","code":{code},"message":{},"states":{states},"edges":{edges},"scratch_bytes":{scratch_bytes},"witness_ticks":{witness_ticks}{details}}}"#,
             quote(&msg)
         );
     } else {

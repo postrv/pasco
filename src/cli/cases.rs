@@ -17,16 +17,17 @@ fn array<T: ToString>(values: &[T]) -> String {
 }
 
 pub fn cases(args: &[String]) -> Result<(), String> {
-    const USAGE: &str =
-        "Expected cases LAW [--recipient NAME] [--impl FILE] [--limit N] (--jsonl | --mutations)";
+    const USAGE: &str = "Expected cases LAW [--sensor] [--recipient NAME] [--impl FILE] [--limit N] (--jsonl | --mutations)";
     let Some((file, args)) = args.split_first() else {
         return Err(USAGE.into());
     };
     let mut args = args.iter();
     let mut mutations = false;
+    let mut sensor = false;
     let (mut recipient, mut limit, mut proposal, mut jsonl) = (None, None, None, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--sensor" if !sensor => sensor = true,
             "--mutations" if !mutations => mutations = true,
             "--jsonl" if !jsonl => jsonl = true,
             "--recipient" if recipient.is_none() => {
@@ -47,11 +48,16 @@ pub fn cases(args: &[String]) -> Result<(), String> {
     if jsonl == mutations {
         return Err(USAGE.into());
     }
-    let law = Decision::compile(&read_source(file)?).map_err(|e| format!("{file}: {e}"))?;
+    let (law, monitor) =
+        Decision::compile_sensor(&read_source(file)?).map_err(|e| format!("{file}: {e}"))?;
+    if monitor.is_some() && !sensor {
+        return Err("This law includes a controller policy. Use --sensor for sensor cases only. Review the controller separately with monitor or compose.".into());
+    }
+    let monitor = monitor.map_or_else(|| "null".to_string(), |id| quote(&id.to_string()));
     let text = proposal.map(|p| read_source(p)).transpose()?;
     let suite = law.cases(recipient, limit.unwrap_or(MAX_CASES), text.as_deref())?;
     if mutations {
-        return report(&suite);
+        return report(&suite, &monitor);
     }
     let names = suite
         .outputs
@@ -65,12 +71,13 @@ pub fn cases(args: &[String]) -> Result<(), String> {
             out,
             concat!(
                 r#"{{"schema":"pasco.case/v1","id":"{}","contract_id":"{}","recipient":{},"#,
-                r#""unit":{},"scalar":"u{}","outputs":[{}],"input":[{}],"expected":[{}],"#,
+                r#""scope":"sensor","monitor_id":{},"unit":{},"scalar":"u{}","outputs":[{}],"input":[{}],"expected":[{}],"#,
                 r#""reason":{},"index":{},"case_count":{},"truncated":{}}}"#
             ),
             c.id,
             suite.contract_id,
             quote(&suite.recipient),
+            monitor,
             quote(law.unit()),
             law.scalar().bits(),
             names,
@@ -94,7 +101,7 @@ pub fn cases(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn report(suite: &CaseSuite) -> Result<(), String> {
+fn report(suite: &CaseSuite, monitor: &str) -> Result<(), String> {
     let coverage = &suite.coverage;
     let (mut detected, mut missed, mut equivalent, mut unresolved) = (0, 0, 0, 0);
     let variants = coverage
@@ -131,13 +138,14 @@ fn report(suite: &CaseSuite) -> Result<(), String> {
     let report = format!(
         concat!(
             r#"{{"schema":"pasco.mutations/v1","contract_id":"{}","recipient":{},"case_count":{},"truncated":{},"#,
-            r#""variant_limit":{},"omitted":{},"pairs_incomplete":{},"pair_work":{},"search_work":{},"work_limit_each":{},"#,
+            r#""scope":"sensor","monitor_id":{},"variant_limit":{},"omitted":{},"pairs_incomplete":{},"pair_work":{},"search_work":{},"work_limit_each":{},"#,
             r#""detected":{},"missed":{},"equivalent":{},"unresolved":{},"variants":[{}]}}"#
         ),
         suite.contract_id,
         quote(&suite.recipient),
         suite.cases.len(),
         suite.truncated,
+        monitor,
         MAX_VARIANTS,
         coverage.omitted,
         coverage.pairs_incomplete,

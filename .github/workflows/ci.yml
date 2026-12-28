@@ -41,6 +41,7 @@ jobs:
           python3 -I examples/test_cases.py
           python3 -I examples/test_evaluation.py
           python3 -I tools/test_evaluation_example.py -v
+          python3 -I tools/test_pasco_review.py -v
           PASCO=target/debug/pasco python3 -I tools/baseline/adoption.py
           PASCO=target/debug/pasco python3 -I tools/baseline/holdout.py --require-all
           python3 -I tools/test_argo_input.py

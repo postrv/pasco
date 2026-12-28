@@ -1,8 +1,10 @@
 # Get Pasco into a release review
 
 Proposal after [milestone 20](../ROADMAP.md) at [8d75d4c](https://github.com/postrv/pasco/tree/8d75d4c).
-The experiments below ran on synthetic data. The milestones and pilot targets
-are proposed work.
+The experiments below ran on synthetic data. Version 0.2.0 implements
+the [regression tools](cases.md) and [repository review](review.md)
+proposed in milestones 21–22. The external pilot and later milestones
+remain proposed work.
 
 **Could this pull request ship a build we meant to stop?** Start with the
 maintainer of a Python function that turns a batch of evaluation scores into

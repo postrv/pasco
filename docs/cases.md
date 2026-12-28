@@ -15,6 +15,12 @@ The [Rust test](../examples/cases.rs) uses [Decision::cases](../src/decision/cas
 
 ## Review a counterexample
 
+For a law with a `monitor` or `compose` declaration, select the sensor
+explicitly with `pasco cases examples/signalbook/evaluation.law.pasco --sensor --jsonl`.
+Pasco validates the full declaration before generating examples. Both
+case and mutation records carry `scope: "sensor"` and `monitor_id` (null
+for a plain decision). Neither check reviews a controller or an effect.
+
 ```sh
 work=$(mktemp -d)
 echo 'implement breach = CountAtLeast(batch, 201ms) >= 5' > "$work/wrong.pasco"

@@ -1,0 +1,97 @@
+name: Packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PASCO_VERSION: "0.2.0"
+
+jobs:
+  build:
+    name: Package (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build native binary and package only the distribution files
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/test_package.py -v
+          rustup toolchain install 1.98.0 --profile minimal
+          cargo +1.98.0 build --locked --offline --release --bin pasco --target "$TARGET"
+          python3 -I tools/package.py --target "$TARGET" --version "$PASCO_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pasco-${{ matrix.target }}
+          path: |
+            target/packages/pasco-${{ env.PASCO_VERSION }}-${{ matrix.target }}.tar.gz
+            target/packages/pasco-${{ env.PASCO_VERSION }}-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  install:
+    name: Install (${{ matrix.target }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+    steps:
+      # This job receives only the packaged files and has no source checkout.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pasco-${{ matrix.target }}
+      - name: Verify, install and reproduce a failing and passing gate without Rust
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="pasco-$PASCO_VERSION-$TARGET"
+          expected=$(cat "$bundle.tar.gz.sha256")
+          actual=$(shasum -a 256 "$bundle.tar.gz")
+          test "$actual" = "$expected"
+          tar -xzf "$bundle.tar.gz"
+          test -x "$bundle/bin/pasco"
+          test -s "$bundle/LICENSE"
+          test -s "$bundle/docs/review.md"
+          python=$(command -v python3)
+          "$python" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))'
+          mkdir "$RUNNER_TEMP/pasco-bin"
+          install -m 755 "$bundle/bin/pasco" "$RUNNER_TEMP/pasco-bin/pasco"
+          export PATH="$RUNNER_TEMP/pasco-bin"
+          if command -v cargo || command -v rustc; then exit 1; fi
+          test "$(pasco --version)" = "pasco $PASCO_VERSION"
+          "$python" -I "$bundle/tools/pasco_review.py" --help
+          example="$bundle/examples/test_evaluation.py"
+          status=0
+          failure=$("$python" -I "$example" --floor 39 --save case.json 2>&1) || status=$?
+          echo "$failure"
+          test "$status" = 1
+          [[ $failure == *"release.pass failed on synthetic input"* ]]
+          "$python" -I "$example" --fixture case.json
+          "$python" -I "$example"

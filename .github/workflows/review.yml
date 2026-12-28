@@ -1,0 +1,69 @@
+name: Pasco owner review
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Review approved Pasco gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Fetch only Git objects. No proposed working tree or project hooks.
+      - name: Fetch the exact PR merge and its parents
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT" == pull_request && "$PR" =~ ^[0-9]+$ ]]
+          git init --bare --quiet snapshots.git
+          cd snapshots.git
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch \
+            --no-tags --depth=2 --no-recurse-submodules \
+            "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$PR/merge"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD^1)" = "$BASE"
+          test "$(git rev-parse FETCH_HEAD^2)" = "$HEAD_SHA"
+      - name: Install the owner-pinned Pasco package
+        env:
+          APPROVED: ${{ vars.PASCO_LINUX_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APPROVED" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Set the PASCO_LINUX_SHA256 repository variable to the approved Linux archive digest." >&2
+            exit 1
+          fi
+          archive=pasco-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            "https://github.com/postrv/pasco/releases/download/v0.2.0/$archive" -o "$archive"
+          printf '%s  %s\n' "$APPROVED" "$archive" | sha256sum --check -
+          tar -xzf "$archive"
+      - name: Check the proposed data against the base policy
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          bundle="$PWD/pasco-0.2.0-x86_64-unknown-linux-gnu"
+          cd snapshots.git
+          report="$RUNNER_TEMP/review.json"
+          result=0
+          python3 -I "$bundle/tools/pasco_review.py" --pasco "$bundle/bin/pasco" \
+            --base "$BASE" --candidate "$GITHUB_SHA" > "$report" || result=$?
+          cat "$report"
+          jq -r '"## Pasco review \(.status)", "",
+            "| Gate | Recipient | Check | Result |", "|---|---|---|---|",
+            (.checks[] | "| \(.gate) | \(.recipient) | \(.scope) | \(.status) |")' \
+            "$report" >> "$GITHUB_STEP_SUMMARY"
+          test "$result" = 0
+          jq -se --arg base "$BASE" --arg candidate "$GITHUB_SHA" '
+            length == 1 and (.[0] |
+              .schema == "pasco.review-result/v1" and .status == "passed" and
+              .base == $base and .candidate == $candidate and
+              (.checks | length > 0 and all(.status == "passed")))' "$report" >/dev/null

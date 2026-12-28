@@ -1,6 +1,6 @@
 # Pasco roadmap
 
-## Proposed milestones 21–27 · review the rule that ships a release
+## Milestones 21–27 · review the rule that ships a release
 
 **Start with a failing test in someone else's repository.** A team already
 scores its agent and has a Python function that decides whether to ship.
@@ -8,10 +8,12 @@ Can a change let a build through that the owner meant to stop? Give the
 reviewer a small, synthetic example they can run in their existing CI.
 Let them adopt proof, replay and automation independently.
 
-The [adoption plan](docs/adoption.md) includes a reproducible experiment,
-the first pull request, pilot design and exit tests. The first two
-milestones are the immediate recommendation. Later work depends on what
-teams actually keep using.
+Version 0.2.0 implements the first two milestones. Try the
+[Python regression](docs/evaluation.md), inspect the
+[measurements](docs/cases.md#regression-measurements), then
+[install the CLI](docs/install.md) and [review your own repository](docs/review.md).
+The [adoption pilot](docs/adoption.md#the-first-90-days) is the next
+step. Milestones 23–27 depend on what teams actually keep using.
 
 | Milestone | What a team can do |
 | --- | --- |

@@ -152,7 +152,7 @@ pub fn compose(args: &[String]) -> ExitCode {
         witness_ticks,
     } = used;
     if writeln!(io::stdout().lock(),
-        r#"{{"schema":"pasco.compose/v1","code":{code},"status":"{status}","message":{},"states":{states},"edges":{edges},"scratch_bytes":{scratch_bytes},"witness_ticks":{witness_ticks}{fields}}}"#,
+        r#"{{"schema":"pasco.compose/v1","scope":"composition","code":{code},"status":"{status}","message":{},"states":{states},"edges":{edges},"scratch_bytes":{scratch_bytes},"witness_ticks":{witness_ticks}{fields}}}"#,
         quote(&message)
     ).is_err() {
         return ExitCode::FAILURE;

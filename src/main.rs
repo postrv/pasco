@@ -9,6 +9,7 @@
 )]
 
 mod cli;
+mod help;
 
 use std::{env, process::ExitCode};
 
@@ -16,43 +17,6 @@ use pasco::farm::{Disclosure, Noticeboard, WeighIn};
 use pasco::{Extrema4, Fuel, Plan, Sort4, Theory, Verified, optimize, verify};
 
 const BASELINE: &str = "01 12 23 01 12 01";
-const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN]
-       pasco diff [--against] BASE.pasco CANDIDATE.pasco [--json]
-       pasco diff --law LAW --impl IMPL [--json]
-       pasco monitor --law LAW --strategy FILE [--max-states N] [--max-edges N]
-                     [--max-bytes N] [--max-witness N] [--json]
-       pasco compose --law LAW --strategy FILE --plan FILE --expect-plan HEX
-                     --effects FILE --expect-effects HEX [monitor limits] --json
-       pasco compete --law LAW --baseline FILE --trial FILE --expect-trial HEX
-                     --train FILE --holdout FILE (--strategy FILE | --sandbox WASM)...
-                     [--out NEW.strategy.pasco] [--json]
-       pasco delivery init|tick|status|apply|deliver --law LAW --plan PLAN --expect-plan HEX
-                      --effects FILE --expect-effects HEX --root DIR
-                      [--strategy FILE [--expect-controller HEX] [monitor limits]] --json
-       pasco shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX
-                    --expect-monitor HEX [--swap INDEX FILE]... --jsonl
-       pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] (--jsonl | --mutations)
-       pasco theories LAW [--cert NAME --out NEW.pdc]
-       pasco certify --law LAW --impl IMPL --out NEW.pdc
-       pasco owner LAW --out NEW.pdo
-       pasco plan --law LAW --impl IMPL --out NEW.pdp
-       pasco verify-plan --law LAW --plan PLAN.pdp --expect-plan HEX
-       pasco run LAW --plan PLAN.pdp --expect-plan HEX --batch READINGS...
-       pasco evolve LAW [--logbook FILE [--expect-head HEX]] [--attempts N]
-                    [--verify-total N] [--timeout-ms N] [--impl IMPL | --proposer COMMAND [ARGS...]]
-       pasco rollback LAW --logbook FILE [--expect-head HEX]
-       pasco verify LAW --logbook FILE [--expect-head HEX] [--out NEW.pdc]
-       pasco run LAW [--impl IMPL | --logbook FILE [--expect-head HEX]] --batch READINGS...
-       pasco check FILE.pasco
-       pasco run FILE.pasco [--logbook FILE] --batch WEIGHTS...  (or --batch - for stdin)
-       pasco evolve FILE.pasco [--attempts N] [--verify-total N] [--timeout-ms N]
-                    [--batch -] [--ledger FILE] [--logbook FILE]
-                    [--sandbox MODULE.wasm | --proposer builtin|COMMAND [ARGS...]]
-       pasco emit FILE.pasco [--logbook FILE] --wasm FILE [--scalar]
-       pasco bench FILE.pasco --logbook FILE [--iterations N] [--wasm [--scalar]]
-       pasco verify FILE.pasco --logbook FILE
-       pasco rollback FILE.pasco --logbook FILE
-       pasco proposer | selection-proposer";
 
 fn baseline() -> Result<Verified<Sort4>, &'static str> {
     verify(&BASELINE.parse()?).map_err(|_| "The built-in baseline failed verification.")
@@ -155,7 +119,6 @@ fn weigh_in(endpoints: &Verified<Extrema4>) -> Result<(), &'static str> {
 fn legacy(args: &[String]) -> Result<(), &'static str> {
     match args {
         [] => demo(10_000)?,
-        [cmd] if cmd == "--help" || cmd == "-h" => println!("{USAGE}"),
         [cmd, limit] if cmd == "search" => demo(
             limit
                 .parse()
@@ -168,7 +131,7 @@ fn legacy(args: &[String]) -> Result<(), &'static str> {
             inspect::<Extrema4>("Extrema4", &plan);
         }
         [cmd, gates @ ..] if cmd == "propose" => propose(&gates.join(" ").parse()?)?,
-        _ => return Err(USAGE),
+        _ => return Err("Unknown or incomplete command. Run `pasco --help` for usage."),
     }
     Ok(())
 }
@@ -213,6 +176,9 @@ fn main() -> ExitCode {
     if let Ok(args) = &args
         && let [cmd, tail @ ..] = args.as_slice()
     {
+        if let Some(code) = help::dispatch(cmd, tail) {
+            return code;
+        }
         match cmd.as_str() {
             "diff" => return cli::review(tail),
             "delivery" => return cli::decisions::delivery(tail),

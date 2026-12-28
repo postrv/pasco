@@ -161,7 +161,7 @@ impl Decision {
         }
         Ok(())
     }
-    /// For physical plan tooling only. Validate the entire source, including
+    /// Validate the entire source, including
     /// any temporal contract, then extract its exact-output sensor. A sensor
     /// approval alone never approves the surrounding monitor or a strategy.
     pub fn compile_sensor(text: &str) -> Result<(Self, Option<Digest>), String> {
@@ -344,11 +344,64 @@ pub fn is_decision(source: &str) -> bool {
     parser::is_decision(source)
 }
 
-/// Compare an owner source to a file containing only implementations.
+/// Compare the sensor only. No controller or effect is admitted here.
 pub fn review(law: &str, implementation: &str) -> Report {
-    match Decision::checked_sensor(law).and_then(|(sensor, _)| sensor.candidate(implementation)) {
-        Ok((_, report, _)) => report,
-        Err(report) => *report,
+    review_sensor(law, implementation).report
+}
+
+/// The checked owner identity binds a split review to the sensor and its
+/// surrounding monitor. Only the sensor's implementation is being compared.
+pub struct SensorReview {
+    pub report: Report,
+    pub contract_id: Option<Digest>,
+    pub monitor_id: Option<Digest>,
+    pub recipients: Vec<String>,
+}
+
+impl SensorReview {
+    pub fn json(&self) -> String {
+        use crate::diff::quote;
+        let id = |digest: Option<Digest>| {
+            digest.map_or_else(|| "null".to_string(), |d| quote(&d.to_string()))
+        };
+        let recipients = self
+            .recipients
+            .iter()
+            .map(|d| quote(d))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.report.json_with_fields(&format!(
+            r#","scope":"sensor","contract_id":{},"monitor_id":{},"recipients":[{}]"#,
+            id(self.contract_id),
+            id(self.monitor_id),
+            recipients
+        ))
+    }
+}
+
+pub fn review_sensor(law: &str, implementation: &str) -> SensorReview {
+    let (sensor, monitor) = match Decision::checked_sensor(law) {
+        Ok(pair) => pair,
+        Err(report) => {
+            return SensorReview {
+                report: *report,
+                contract_id: None,
+                monitor_id: None,
+                recipients: Vec::new(),
+            };
+        }
+    };
+    SensorReview {
+        report: match sensor.candidate(implementation) {
+            Ok((_, report, _)) => report,
+            Err(report) => *report,
+        },
+        contract_id: Some(sensor.contract_id()),
+        monitor_id: monitor.map(|(_, id)| id),
+        recipients: sensor
+            .outputs()
+            .map(|(domain, _)| domain.to_owned())
+            .collect(),
     }
 }
 
