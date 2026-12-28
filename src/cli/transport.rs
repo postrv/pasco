@@ -2,12 +2,13 @@
 //! so the host can enforce a deadline even while a write is blocked.
 
 use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TIMEOUT: &str = "Proposer timed out.";
+pub(super) const TIMEOUT: &str = "Proposer timed out.";
 const CLOSED: &str = "Proposer transport closed.";
 type Reply = Result<Option<Vec<u8>>, &'static str>;
 
@@ -24,6 +25,27 @@ pub(super) struct Transport {
 }
 
 impl Transport {
+    /// Use the runner sealed into the binary and a host-controlled
+    /// interpreter. The guest path is always data, never a command.
+    pub(super) fn sandbox(
+        module: &Path,
+        timeout: Duration,
+        max_reply: usize,
+        strategy: bool,
+    ) -> Result<Self, String> {
+        let python = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/sandbox-env/bin/python3");
+        if !python.is_file() {
+            return Err("Missing Wasmtime environment. See docs/sandbox.md for setup.".into());
+        }
+        let mut cmd = Command::new(python);
+        cmd.env_clear()
+            .args(["-I", "-B", "-c", include_str!("../../tools/sandbox.py")]);
+        if strategy {
+            cmd.arg("--strategy");
+        }
+        Self::spawn(cmd.arg(module), timeout, max_reply)
+    }
+
     pub(super) fn spawn(
         command: &mut Command,
         timeout: Duration,
@@ -83,6 +105,10 @@ impl Transport {
                 RecvTimeoutError::Disconnected => CLOSED,
             })?
             .map_err(String::from)
+    }
+
+    pub(super) fn cap_timeout(&mut self, remaining: Duration) {
+        self.timeout = self.timeout.min(remaining);
     }
 
     pub(super) fn exchange(&mut self, request: Vec<u8>) -> Result<Option<Vec<u8>>, String> {

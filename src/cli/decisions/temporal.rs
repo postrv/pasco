@@ -57,6 +57,26 @@ fn load(args: &[String]) -> Result<(TemporalMonitor, Controller), AdmissionError
     Ok((m, controller))
 }
 
+pub(super) fn witness_json(w: &pasco::decision::temporal::Violation) -> String {
+    let signals = w
+        .signals
+        .iter()
+        .map(|s| quote(s.name()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let allowed = w
+        .allowed()
+        .map(|a| quote(a.name()))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        r#","signals":[{signals}],"node":{},"remaining":{},"proposed":"{}","allowed":[{allowed}]"#,
+        quote(&w.node),
+        w.remaining,
+        w.proposed.name()
+    )
+}
+
 pub fn monitor(args: &[String]) -> ExitCode {
     let json = args.last().is_some_and(|s| s == "--json");
     let args = if json {
@@ -84,24 +104,7 @@ pub fn monitor(args: &[String]) -> ExitCode {
                 AdmissionError::Invalid(_) => (1, "invalid", msg, Usage::default(), String::new()),
                 AdmissionError::Unknown { used, .. } => (4, "unknown", msg, used, String::new()),
                 AdmissionError::Unsafe { witness: w, used } => {
-                    let signals = w
-                        .signals
-                        .iter()
-                        .map(|s| quote(s.name()))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let allowed = w
-                        .allowed()
-                        .map(|a| quote(a.name()))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let details = format!(
-                        r#","signals":[{signals}],"node":{},"remaining":{},"proposed":"{}","allowed":[{allowed}]"#,
-                        quote(&w.node),
-                        w.remaining,
-                        w.proposed.name()
-                    );
-                    (2, "unsafe", msg, used, details)
+                    (2, "unsafe", msg, used, witness_json(&w))
                 }
             }
         }

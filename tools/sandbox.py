@@ -14,6 +14,8 @@ TABLE_ELEMENTS = 4096
 FUEL = 20_000_000
 MAX_REPLY = 8192
 MAX_REQUEST = 34 + MAX_REPLY
+MAX_STRATEGY_REQUEST = 39 + 6 * 64
+MAX_STRATEGY_REPLY = 36 + 6 * 64
 
 
 class Rejected(Exception):
@@ -32,7 +34,7 @@ def read_exact(stream, size):
     return b"".join(chunks)
 
 
-def load(path):
+def load(path, *, strategy=False):
     flags = (
         os.O_RDONLY
         | getattr(os, "O_NOFOLLOW", 0)
@@ -98,6 +100,8 @@ def load(path):
 
     request = function("request", [])
     propose = function("propose", [wasm.ValType.i32()])
+    reply_magic = b"PTR1" if strategy else b"PGR1"
+    reply_limit = MAX_STRATEGY_REPLY if strategy else MAX_REPLY
 
     def exchange(message):
         # Both guest calls draw from one allowance. Wasmtime's memory helpers
@@ -108,26 +112,28 @@ def load(path):
             raise Rejected("Request does not fit in guest memory.")
         memory.write(store, message, offset)
         length = propose(store, len(message))
-        if not 0 <= length <= MAX_REPLY or offset + length > memory.data_len(store):
+        if not 0 <= length <= reply_limit or offset + length > memory.data_len(store):
             raise Rejected("Invalid guest reply bounds.")
         if length == 0:
             return b""
         reply = memory.read(store, offset, offset + length)
-        if not reply.startswith(b"PGR1"):
-            raise Rejected("Expected a PGR1 reply.")
+        if not reply.startswith(reply_magic):
+            raise Rejected("Unexpected proposer reply protocol.")
         return reply
 
     return exchange
 
 
-def serve(exchange, source, sink):
+def serve(exchange, source, sink, *, strategy=False):
+    request_magic = b"PTQ1" if strategy else b"PGQ1"
+    request_limit = MAX_STRATEGY_REQUEST if strategy else MAX_REQUEST
     while prefix := read_exact(source, 4):
         length = int.from_bytes(prefix, "little")
-        if len(prefix) != 4 or not 4 <= length <= MAX_REQUEST:
+        if len(prefix) != 4 or not 4 <= length <= request_limit:
             raise Rejected("Invalid request length.")
         message = read_exact(source, length)
-        if len(message) != length or not message.startswith(b"PGQ1"):
-            raise Rejected("Expected a complete PGQ1 request.")
+        if len(message) != length or not message.startswith(request_magic):
+            raise Rejected("Expected a complete request for this protocol.")
         reply = exchange(message)
         sink.write(len(reply).to_bytes(4, "little"))
         sink.write(reply)
@@ -137,10 +143,12 @@ def serve(exchange, source, sink):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python3 -I tools/sandbox.py FILE.wasm")
+    strategy = len(sys.argv) == 3 and sys.argv[1] == "--strategy"
+    if not strategy and len(sys.argv) != 2:
+        sys.exit("Usage: python3 -I tools/sandbox.py [--strategy] FILE.wasm")
     try:
-        serve(load(Path(sys.argv[1])), sys.stdin.buffer, sys.stdout.buffer)
+        guest = load(Path(sys.argv[-1]), strategy=strategy)
+        serve(guest, sys.stdin.buffer, sys.stdout.buffer, strategy=strategy)
     except Rejected as error:
         sys.exit(str(error))
     except (OSError, wasm.WasmtimeError, wasm.Trap):

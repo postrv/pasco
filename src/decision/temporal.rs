@@ -2,8 +2,11 @@
 //! replacement is opt-in. Every open state and its deadline belong to the
 //! host, including states that a particular candidate would never visit.
 mod admission;
+pub mod evidence;
 mod journal;
+pub mod repair;
 mod stage;
+pub mod trial;
 
 pub use admission::{AdmissionError, Controller, Limits, Usage, Violation};
 pub use stage::{

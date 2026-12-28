@@ -112,18 +112,7 @@ impl<'a> Options<'a> {
 
     fn spawn(&self, max_reply: usize, tagged: bool) -> Result<Transport, String> {
         if let Some(module) = self.sandbox {
-            // Use a host-controlled interpreter and the runner sealed into
-            // the binary. A guest path is always data, never a command.
-            let python =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("target/sandbox-env/bin/python3");
-            if !python.is_file() {
-                return Err("Missing Wasmtime environment. See docs/sandbox.md for setup.".into());
-            }
-            let mut cmd = Command::new(python);
-            cmd.env_clear()
-                .args(["-I", "-B", "-c", include_str!("../../tools/sandbox.py")])
-                .arg(module);
-            return Transport::spawn(&mut cmd, self.timeout, max_reply);
+            return Transport::sandbox(module, self.timeout, max_reply, false);
         }
         let mut command = match self.command {
             [program, args @ ..] if program != "builtin" => {

@@ -9,8 +9,10 @@ guest sees a copy of the public request and can return one candidate per turn.
 Run these commands from the repository root. The CLI embeds the runner
 and resolves the interpreter at `target/sandbox-env/bin/python3` under
 the source directory used at build time. Keep this environment trusted
-and recreate it after `cargo clean`. Use `--sandbox` for weight graphs.
-It cannot be combined with a native `--proposer` command. The Python dependency lives in
+and recreate it after `cargo clean`. Use `--sandbox` with `evolve` for
+weight graphs or with [`compete`](agency.md) for rollout strategies.
+The latter uses a separate [table protocol](strategy-protocol.md).
+Neither mode can be combined with a native `--proposer` command. The Python dependency lives in
 a local virtual environment. The Rust host has no Wasmtime dependency.
 
 ```sh
@@ -43,7 +45,7 @@ linear memory named `memory` and two functions.
 | `request` | `() -> i32` | Return the byte offset of the input/output buffer in guest memory. |
 | `propose` | `(i32) -> i32` | Receive the request size and return the reply size at the same offset. |
 
-The runner calls `request` for each turn and copies the raw `PGQ1` bytes to
+For graph search the runner calls `request` for each turn and copies the raw `PGQ1` bytes to
 that offset. A buffer of 8,226 bytes accommodates every supported request.
 On return from `propose`, a positive length selects the raw `PGR1` bytes
 to send back. Zero ends the conversation successfully. The runner owns
@@ -64,7 +66,7 @@ its attempt or verifier limit without making a further call.
 | Tables | At most one, up to 4,096 elements |
 | Wasm stack | 512 KiB |
 | Wasmtime execution fuel | 20,000,000 for initialization, then a fresh 20,000,000 shared by each pair of calls |
-| Raw request and reply | 8,226 and 8,192 bytes respectively |
+| Graph request and reply | 8,226 and 8,192 bytes respectively |
 
 The runner uses [Wasmtime’s store limits and fuel metering](https://bytecodealliance.github.io/wasmtime-py/).
 It supplies no WASI or host functions. This leaves the guest without file,
@@ -74,7 +76,7 @@ model](https://docs.wasmtime.dev/security.html) for the runtime boundary.
 These limits apply to guest execution. Python, Wasmtime, module compilation
 and the operating system remain trusted. The process can use more memory
 than the guest’s linear memory limit. Fuel measures Wasmtime work independently
-of Pasco’s verification and execution balances. The outer host’s
+of Pasco’s verification and execution balances. For graph search, the outer host’s
 `--timeout-ms` bounds elapsed time per exchange, including startup and
 compilation on the first turn. Keep the runner and its environment under
 host control. Native commands launched through `--proposer` retain the

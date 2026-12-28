@@ -89,7 +89,7 @@ impl std::error::Error for AdmissionError {}
 #[derive(Debug)]
 pub struct Controller {
     pub(super) monitor: Digest,
-    choices: Vec<[Choice; 3]>,
+    pub(super) choices: Vec<[Choice; 3]>,
     id: Digest,
     used: Usage,
 }

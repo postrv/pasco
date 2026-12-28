@@ -1,5 +1,6 @@
 """Cross the same process and binary stream boundary as pasco evolve."""
 
+import hashlib
 import importlib.util
 import io
 import os
@@ -34,17 +35,18 @@ def guest(*, memory="1", declarations="", request="i32.const 16",
 
 
 class Sandbox(unittest.TestCase):
-    def run_guest(self, code, data=packet(REQUEST)):
+    def run_guest(self, code, data=packet(REQUEST), *, strategy=False):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "guest.wasm"
             path.write_bytes(code)
+            mode = ["--strategy"] if strategy else []
             return subprocess.run(
-                [sys.executable, "-I", RUNNER, path], input=data, env={},
+                [sys.executable, "-I", RUNNER, *mode, path], input=data, env={},
                 capture_output=True, timeout=6, check=False,
             )
 
-    def refused(self, code, data=packet(REQUEST)):
-        result = self.run_guest(code, data)
+    def refused(self, code, data=packet(REQUEST), *, strategy=False):
+        result = self.run_guest(code, data, strategy=strategy)
         self.assertEqual(result.returncode, 1, result)
         self.assertEqual(result.stdout, b"")
         self.assertNotIn(b"Traceback", result.stderr)
@@ -67,6 +69,31 @@ class Sandbox(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(result.stdout, packet(plan) + packet(b""))
             self.assertEqual(result.stderr, b"")
+
+    def test_strategy_frames_are_bounded_and_separate_from_graphs(self):
+        request = b"PTQ1" + bytes(34) + bytes([64]) + bytes([15]) * 384
+        reply = b"PTR1" + hashlib.sha256(request).digest() + bytes([3]) * 384
+
+        def fixed(message):
+            escaped = "".join(f"\\{byte:02x}" for byte in message)
+            return guest(
+                declarations=f'(data (i32.const 1024) "{escaped}")',
+                propose=f"i32.const 16 i32.const 1024 i32.const {len(message)} "
+                        f"memory.copy i32.const {len(message)}",
+            )
+
+        code = fixed(reply)
+        wire = packet(request)
+        result = self.run_guest(code, wire * 2, strategy=True)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout, packet(reply) * 2)
+        self.refused(code, wire)
+        self.refused(code, packet(REQUEST), strategy=True)
+        self.refused(code, packet(request + b"x"), strategy=True)
+        self.refused(fixed(reply + b"x"), wire, strategy=True)
+        self.refused(fixed(PLAN), wire, strategy=True)
+        self.refused(code, packet(REQUEST))
+        self.refused(guest(propose="(loop br 0) i32.const 0"), wire, strategy=True)
 
     def test_reject_imports_invalid_exports_and_excess_resources(self):
         for code in [
