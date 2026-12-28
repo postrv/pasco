@@ -14,7 +14,7 @@ A research proposal, with a checked model and a reproducible baseline. The [case
 | 19 · Consequences | Bind actions to single-use authority and durable delivery. |
 | 20 · Signalbook | Compose verified theories of decisions, time and effects. |
 
-Develop the temporal theory alongside 14–16. Keep rollout control in shadow mode until the host and delivery obligations are separately established.
+The [temporal theory](docs/temporal.md) extends the canary proof with public ticks, deadlines, restart rules and disclosure across upgrades. Keep rollout control in shadow mode until the host and delivery obligations are separately established.
 
 ## What someone would install it for
 
