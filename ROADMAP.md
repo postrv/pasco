@@ -1,8 +1,37 @@
-# Pasco after 7002daf · fixed intent across upgrades
+# Pasco roadmap
+
+## Proposed milestones 21–27 · review the rule that ships a release
+
+**Start with a failing test in someone else's repository.** A team already
+scores its agent and has a Python function that decides whether to ship.
+Can a change let a build through that the owner meant to stop? Give the
+reviewer a small, synthetic example they can run in their existing CI.
+Let them adopt proof, replay and automation independently.
+
+The [adoption plan](docs/adoption.md) includes a reproducible experiment,
+the first pull request, pilot design and exit tests. The first two
+milestones are the immediate recommendation. Later work depends on what
+teams actually keep using.
+
+| Milestone | What a team can do |
+| --- | --- |
+| [21 · Regression tests](docs/adoption.md#21-regression-tests) | Catch a boundary mistake in an existing gate and keep the failing input as a test. |
+| [22 · Installation and CI](docs/adoption.md#22-installation-and-ci) | Install a pinned release and review a change in an unrelated repository. |
+| [23 · Evaluation results](docs/adoption.md#23-evaluation-results) | Check one real suite export locally and explain missing evidence. |
+| [24 · Release behaviour](docs/adoption.md#24-release-behaviour) | See the first sequence where two permitted controllers act differently. |
+| [25 · Independent replay](docs/adoption.md#25-independent-replay) | Recheck an unfamiliar composition offline, with the owner's own approvals. |
+| [26 · Language growth](docs/adoption.md#26-language-growth) | Express the most common rule pilots could not encode. |
+| [27 · Shadow trial](docs/adoption.md#27-shadow-trial) | Evaluate an agent's proposed change against the team's actual release process. |
+
+**First adoption target** · Three of five independent teams catch a
+held-back regression their CI missed within 30 minutes of starting.
+Two keep Pasco enabled through their next two relevant changes. These
+are proposed tests of demand. The engineering results below do not
+establish that demand.
+
+## Completed milestones 14–20 · fixed intent across upgrades
 
 A research proposal, with a checked model and a reproducible baseline. The [case generator](docs/cases.md) implements milestone 14. Milestone 15 adds [bounded compositional verification](docs/lean.md). Milestone 16 adds [physical plan admission](docs/plans.md). Milestone 17 adds [temporal monitors and recovery](docs/monitors.md) and an [offline Argo Rollouts pilot](docs/argo.md). Milestone 18 adds [bounded strategy search and measured adoption](docs/agency.md) with an [executable Lean pilot](proofs/AgencyPilot.lean). The measurements from 7002daf and the original proposed work order below are historical.
-
-## Milestones
 
 | Milestone | Outcome |
 | --- | --- |
@@ -64,7 +93,7 @@ sh proofs/check.sh "$work"/scale/*.pdc
 
 Rank and count implementations use 3,232 and 100 logical work units. Both export the same 50 bytes and pass [Lean replay](https://github.com/postrv/pasco/blob/7002daf/proofs/PDC.lean#L145). This is desirable sharing of a mathematical result. It also means those bytes alone do not identify which computation will execute. The current Rust layer handles that distinction. See the [existing trust boundary](https://github.com/postrv/pasco/blob/7002daf/docs/lean.md#trust-boundary).
 
-## Suggested 90-day sequence
+## Historical 90-day proposal for milestones 14–20
 
 ### Days 1–30 · give an existing repository a useful failing test
 
