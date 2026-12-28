@@ -1,7 +1,9 @@
 //! Deterministic, public test vectors. These are examples, never authority
 //! to release a result or a proof about a foreign implementation.
+mod mutations;
 use super::{Atom, Decision, Term, checker::Feasible, truth};
 use crate::digest::{Digest, Hasher};
+pub use mutations::{Coverage, MAX_SEARCH_WORK, MAX_VARIANTS, Mutation, Outcome};
 use std::collections::BTreeSet;
 
 /// Maximum requested number of distinct windows per suite.
@@ -25,6 +27,7 @@ pub struct CaseSuite {
     pub recipient: String,
     pub outputs: Vec<String>,
     pub cases: Vec<Case>,
+    pub coverage: Coverage,
     /// At least one distinct generated example did not fit. Even an
     /// untruncated suite only samples an arbitrary external implementation.
     pub truncated: bool,
@@ -67,11 +70,12 @@ impl Decision {
             return Err("recipient has no emitted laws".into());
         }
         let laws: Vec<_> = slots.map(|s| s.law.normalize(self.width)).collect();
-        let mut suite = CaseSuite {
+        let suite = CaseSuite {
             contract_id: self.contract_id(),
             recipient: recipient.into(),
             outputs,
             cases: Vec::new(),
+            coverage: Coverage::default(),
             truncated: false,
         };
 
@@ -101,46 +105,15 @@ impl Decision {
             }
         }
 
-        let mut seen = BTreeSet::new();
-        let mut push = |input: Vec<u64>, reason: String| {
-            if !seen.insert(input.clone()) {
-                return true;
-            }
-            if suite.cases.len() == limit {
-                suite.truncated = true;
-                return false;
-            }
-            let mut id = Hasher::new();
-            id.update(b"Pasco public case v1\0");
-            id.update(suite.contract_id.as_bytes());
-            id.update(recipient.as_bytes());
-            id.update(&[0]);
-            for x in &input {
-                id.update(&x.to_le_bytes());
-            }
-            // Evaluate the normalized law over a sorted copy. No candidate
-            // code, repeated rank scans or u64 threshold increments here.
-            let mut sorted = input.clone();
-            sorted.sort_unstable();
-            let expected = laws
-                .iter()
-                .map(|f| {
-                    truth(f, |atom| {
-                        sorted.len() - sorted.partition_point(|x| *x < atom.threshold)
-                            >= usize::from(atom.needed)
-                    })
-                })
-                .collect();
-            suite.cases.push(Case {
-                id: id.finalize(),
-                input,
-                reason,
-                expected,
-            });
-            true
+        let mut builder = Builder {
+            suite,
+            laws: &laws,
+            limit,
+            sorted: Vec::new(),
+            seen: BTreeSet::new(),
         };
         for (input, reason) in seeds {
-            push(input, reason.into());
+            builder.push(input, reason.into());
         }
         let atoms: BTreeSet<_> = laws
             .iter()
@@ -150,13 +123,59 @@ impl Decision {
                 _ => None,
             })
             .collect();
-        generate(
-            self.width,
-            self.scalar.max(),
-            &atoms.into_iter().collect::<Vec<_>>(),
-            push,
-        );
-        Ok(suite)
+        let atoms: Vec<_> = atoms.into_iter().collect();
+        generate(self.width, self.scalar.max(), &atoms, |xs, reason| {
+            builder.push(xs, reason)
+        });
+        builder.enhance(self.width, self.scalar.max());
+        Ok(builder.suite)
+    }
+}
+
+struct Builder<'a> {
+    suite: CaseSuite,
+    laws: &'a [Vec<Term>],
+    limit: usize,
+    sorted: Vec<Vec<u64>>,
+    seen: BTreeSet<Vec<u64>>,
+}
+
+fn evaluate(terms: &[Term], sorted: &[u64]) -> bool {
+    truth(terms, |a| {
+        sorted.len() - sorted.partition_point(|x| *x < a.threshold) >= usize::from(a.needed)
+    })
+}
+
+impl Builder<'_> {
+    fn push(&mut self, input: Vec<u64>, reason: String) -> bool {
+        if self.seen.contains(&input) {
+            return true;
+        }
+        if self.suite.cases.len() == self.limit {
+            self.suite.truncated = true;
+            return false;
+        }
+        self.seen.insert(input.clone());
+        let mut id = Hasher::new();
+        id.update(b"Pasco public case v1\0");
+        id.update(self.suite.contract_id.as_bytes());
+        id.update(self.suite.recipient.as_bytes());
+        id.update(&[0]);
+        for x in &input {
+            id.update(&x.to_le_bytes());
+        }
+        // The owner's normalized laws remain the only oracle.
+        let mut sorted = input.clone();
+        sorted.sort_unstable();
+        let expected = self.laws.iter().map(|f| evaluate(f, &sorted)).collect();
+        self.sorted.push(sorted);
+        self.suite.cases.push(Case {
+            id: id.finalize(),
+            input,
+            reason,
+            expected,
+        });
+        true
     }
 }
 

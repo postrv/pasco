@@ -31,7 +31,7 @@ const USAGE: &str = "Usage: pasco [search MAX_CHECKS | check PLAN | propose PLAN
                       [--strategy FILE [--expect-controller HEX] [monitor limits]] --json
        pasco shadow --law LAW --strategy FILE --plan PLAN --expect-plan HEX
                     --expect-monitor HEX [--swap INDEX FILE]... --jsonl
-       pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl
+       pasco cases LAW [--recipient NAME] [--impl FILE] [--limit N] (--jsonl | --mutations)
        pasco theories LAW [--cert NAME --out NEW.pdc]
        pasco certify --law LAW --impl IMPL --out NEW.pdc
        pasco owner LAW --out NEW.pdo

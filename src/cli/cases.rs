@@ -1,7 +1,10 @@
 //! Write only versioned records on stdout. A reader can detect interruption
 //! by checking the number and sequence of records against case_count.
 use super::read_source;
-use pasco::decision::{Decision, cases::MAX_CASES};
+use pasco::decision::{
+    Decision,
+    cases::{CaseSuite, MAX_CASES, MAX_SEARCH_WORK, MAX_VARIANTS, Outcome},
+};
 use pasco::diff::quote;
 use std::io::{self, Write};
 
@@ -14,14 +17,17 @@ fn array<T: ToString>(values: &[T]) -> String {
 }
 
 pub fn cases(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "Expected cases LAW [--recipient NAME] [--impl FILE] [--limit N] --jsonl";
+    const USAGE: &str =
+        "Expected cases LAW [--recipient NAME] [--impl FILE] [--limit N] (--jsonl | --mutations)";
     let Some((file, args)) = args.split_first() else {
         return Err(USAGE.into());
     };
     let mut args = args.iter();
+    let mut mutations = false;
     let (mut recipient, mut limit, mut proposal, mut jsonl) = (None, None, None, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--mutations" if !mutations => mutations = true,
             "--jsonl" if !jsonl => jsonl = true,
             "--recipient" if recipient.is_none() => {
                 recipient = Some(args.next().ok_or(USAGE)?.as_str())
@@ -38,12 +44,15 @@ pub fn cases(args: &[String]) -> Result<(), String> {
             _ => return Err(USAGE.into()),
         }
     }
-    if !jsonl {
+    if jsonl == mutations {
         return Err(USAGE.into());
     }
     let law = Decision::compile(&read_source(file)?).map_err(|e| format!("{file}: {e}"))?;
     let text = proposal.map(|p| read_source(p)).transpose()?;
     let suite = law.cases(recipient, limit.unwrap_or(MAX_CASES), text.as_deref())?;
+    if mutations {
+        return report(&suite);
+    }
     let names = suite
         .outputs
         .iter()
@@ -83,4 +92,64 @@ pub fn cases(args: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+fn report(suite: &CaseSuite) -> Result<(), String> {
+    let coverage = &suite.coverage;
+    let (mut detected, mut missed, mut equivalent, mut unresolved) = (0, 0, 0, 0);
+    let variants = coverage
+        .variants
+        .iter()
+        .map(|v| {
+            let (status, id) = match v.outcome {
+                Outcome::Detected(id) => {
+                    detected += 1;
+                    ("detected", quote(&id.to_string()))
+                }
+                Outcome::Missed => {
+                    missed += 1;
+                    ("missed", "null".into())
+                }
+                Outcome::Equivalent => {
+                    equivalent += 1;
+                    ("equivalent", "null".into())
+                }
+                Outcome::Unresolved => {
+                    unresolved += 1;
+                    ("unresolved", "null".into())
+                }
+            };
+            format!(
+                r#"{{"slot":{},"term":{},"change":{},"status":"{status}","case_id":{id}}}"#,
+                v.slot,
+                v.term,
+                quote(v.change)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let report = format!(
+        concat!(
+            r#"{{"schema":"pasco.mutations/v1","contract_id":"{}","recipient":{},"case_count":{},"truncated":{},"#,
+            r#""variant_limit":{},"omitted":{},"pairs_incomplete":{},"pair_work":{},"search_work":{},"work_limit_each":{},"#,
+            r#""detected":{},"missed":{},"equivalent":{},"unresolved":{},"variants":[{}]}}"#
+        ),
+        suite.contract_id,
+        quote(&suite.recipient),
+        suite.cases.len(),
+        suite.truncated,
+        MAX_VARIANTS,
+        coverage.omitted,
+        coverage.pairs_incomplete,
+        coverage.pair_work,
+        coverage.search_work,
+        MAX_SEARCH_WORK,
+        detected,
+        missed,
+        equivalent,
+        unresolved,
+        variants
+    );
+    writeln!(io::stdout().lock(), "{report}")
+        .map_err(|e| format!("writing mutation report failed: {e}"))
 }

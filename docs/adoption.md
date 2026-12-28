@@ -39,7 +39,10 @@ scores to reach 80 and every score to reach 40. Change the Python floor to
 the broken function. Every default window containing a 39 already fails
 the count, so changing the floor has no visible effect there.
 
-Run the [measurement](../tools/baseline/adoption.py) from the repository root.
+These results are the pre-M21 baseline at `84a9c35`. Run the
+[measurement](../tools/baseline/adoption.py) from the repository root to
+measure your checkout. See [M21 results](cases.md#regression-measurements)
+for the improved generator and the independent trial.
 
 ```sh
 cargo build --locked --offline --release --bin pasco

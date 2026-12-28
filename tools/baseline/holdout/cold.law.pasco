@@ -1,0 +1,16 @@
+// A cold chain may have one warm reading but no thaw.
+service Cold {
+    input batch: Batch<u16, 5>
+    law clear = CountAtLeast(batch, 8) <= 1 && Max(batch) < 12
+    grant {
+        fuel <= 4000
+        cost oblivious
+        domain audit { observe clear; quota 1 }
+    }
+    emit audit <- clear
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 4000
+    }
+}

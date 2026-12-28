@@ -1,0 +1,16 @@
+// Shed load for a spike or a high median with no idle worker.
+service Surge {
+    input batch: Batch<u16, 5>
+    law shed = Max(batch) >= 98 || (OrderStatistic(batch, 2) >= 70 && Min(batch) > 10)
+    grant {
+        fuel <= 4000
+        cost oblivious
+        domain audit { observe shed; quota 1 }
+    }
+    emit audit <- shed
+    evolve {
+        preserves exact_output
+        improves pareto(work, depth)
+        verify <= 4000
+    }
+}
