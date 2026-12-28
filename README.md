@@ -15,6 +15,8 @@ about shipping a standard theory and letting agents improve algorithms
 without gaining authority. The Rust crate has zero third-party dependencies
 and forbids unsafe code.
 
+The [roadmap](ROADMAP.md) describes the next milestones and the [Lean model of safe upgrades](proofs/Canary.lean).
+
 ## Review an agent's change
 
 Suppose a release bot may learn whether p95 exceeded 200 ms. The
